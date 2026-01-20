@@ -31,58 +31,17 @@ claude mcp add rope-refactor uvx rope-mcp-server -s local
 ### From PyPI
 
 ```bash
-uv add rope-mcp-server
-# or
 pip install rope-mcp-server
-```
-
-### From source
-
-```bash
-git clone https://github.com/krystofbe/rope-mcp-server.git
-cd rope-mcp-server
-uv sync
 ```
 
 ## Usage with Claude Code
 
-If installed via `uvx` (recommended), the server is already configured. Otherwise add manually:
-
 ```bash
-# Using uvx (no local install needed)
 claude mcp add rope-refactor uvx rope-mcp-server -s user
-
-# Using local source
-claude mcp add rope-refactor uv --directory /path/to/rope-mcp-server run python -m rope_mcp_server.server -s local
+claude mcp list  # verify
 ```
 
-Verify installation:
-
-```bash
-claude mcp list
-```
-
-### Alternative: Manual configuration
-
-Add to `~/.claude/settings.json`:
-
-```json
-{
-  "mcpServers": {
-    "rope-refactor": {
-      "command": "uv",
-      "args": [
-        "--directory",
-        "/path/to/rope-mcp-server",
-        "run",
-        "python",
-        "-m",
-        "rope_mcp_server.server"
-      ]
-    }
-  }
-}
-```
+That's it.
 
 ## Available Tools
 
