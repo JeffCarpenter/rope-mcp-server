@@ -22,10 +22,10 @@ All operations are project-aware and automatically update imports and references
 
 ```bash
 # Global installation (all projects)
-claude mcp add rope-refactor --scope user -- uvx rope-mcp-server
+claude mcp add rope-refactor uvx rope-mcp-server -s user
 
 # Or for current project only
-claude mcp add rope-refactor -- uvx rope-mcp-server
+claude mcp add rope-refactor uvx rope-mcp-server -s local
 ```
 
 ### From PyPI
@@ -50,10 +50,10 @@ If installed via `uvx` (recommended), the server is already configured. Otherwis
 
 ```bash
 # Using uvx (no local install needed)
-claude mcp add rope-refactor --scope user -- uvx rope-mcp-server
+claude mcp add rope-refactor uvx rope-mcp-server -s user
 
 # Using local source
-claude mcp add rope-refactor -- uv --directory /path/to/rope-mcp-server run python -m rope_mcp_server.server
+claude mcp add rope-refactor uv --directory /path/to/rope-mcp-server run python -m rope_mcp_server.server -s local
 ```
 
 Verify installation:
