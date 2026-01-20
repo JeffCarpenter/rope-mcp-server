@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rope-mcp-server"
+version = "0.1.0"
+description = "MCP server for Python refactoring via Rope library"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+authors = [{name = "Krystof"}]
+keywords = ["mcp", "rope", "refactoring", "python", "claude"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Code Generators",
+]
+dependencies = [
+    "fastmcp>=2.14.3",
+    "rope>=1.14.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/yourusername/rope-mcp-server"
+Repository = "https://github.com/yourusername/rope-mcp-server"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rope_mcp_server"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.2",
+    "pytest-asyncio>=1.3.0",
+]
