@@ -1,7 +1,5 @@
 # rope-mcp-server
 
-> **WIP** - This project is under active development. PyPI release coming soon.
-
 A Model Context Protocol (MCP) server that provides Python refactoring capabilities powered by the [Rope](https://github.com/python-rope/rope) library. Enables AI agents like Claude to perform safe, project-wide refactoring operations.
 
 ## Features
@@ -20,7 +18,25 @@ All operations are project-aware and automatically update imports and references
 
 ## Installation
 
-### From source (recommended for now)
+### Quick Start with Claude Code (recommended)
+
+```bash
+# Global installation (all projects)
+claude mcp add rope-refactor --scope user -- uvx rope-mcp-server
+
+# Or for current project only
+claude mcp add rope-refactor -- uvx rope-mcp-server
+```
+
+### From PyPI
+
+```bash
+uv add rope-mcp-server
+# or
+pip install rope-mcp-server
+```
+
+### From source
 
 ```bash
 git clone https://github.com/krystofbe/rope-mcp-server.git
@@ -28,22 +44,16 @@ cd rope-mcp-server
 uv sync
 ```
 
-### From PyPI (coming soon)
-
-```bash
-uv add rope-mcp-server
-```
-
 ## Usage with Claude Code
 
-Add the server to Claude Code:
+If installed via `uvx` (recommended), the server is already configured. Otherwise add manually:
 
 ```bash
-# For current project only
-claude mcp add rope-refactor -- uv --directory /path/to/rope-mcp-server run python -m rope_mcp_server.server
+# Using uvx (no local install needed)
+claude mcp add rope-refactor --scope user -- uvx rope-mcp-server
 
-# Global (all projects)
-claude mcp add rope-refactor --scope user -- uv --directory /path/to/rope-mcp-server run python -m rope_mcp_server.server
+# Using local source
+claude mcp add rope-refactor -- uv --directory /path/to/rope-mcp-server run python -m rope_mcp_server.server
 ```
 
 Verify installation:
