@@ -24,8 +24,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/yourusername/rope-mcp-server"
-Repository = "https://github.com/yourusername/rope-mcp-server"
+Homepage = "https://github.com/krystofbe/rope-mcp-server"
+Repository = "https://github.com/krystofbe/rope-mcp-server"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rope_mcp_server"]
