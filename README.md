@@ -23,7 +23,7 @@ All operations are project-aware and automatically update imports and references
 ### From source (recommended for now)
 
 ```bash
-git clone https://github.com/yourusername/rope-mcp-server.git
+git clone https://github.com/krystofbe/rope-mcp-server.git
 cd rope-mcp-server
 uv sync
 ```
