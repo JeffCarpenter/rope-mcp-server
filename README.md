@@ -9,12 +9,13 @@ A Model Context Protocol (MCP) server that provides Python refactoring capabilit
 - **Move and Rename Module** - Move module to folder and rename (e.g., `foo_extra.py` → `foo/extra.py`)
 - **Convert Module to Init** - Transform `foo.py` into `foo/__init__.py` (no import changes!)
 - **Convert Module to Package** - Transform `foo.py` into `foo/foo.py` with import updates
-- **Rename Symbol** - Rename variables, functions, classes across entire projects
+- **Rename Symbol** - Rename functions, methods, and classes across entire projects
 - **Extract Method** - Extract code blocks into new methods
 - **Inline Variable** - Inline variables at all usage sites
 - **List Symbols** - Discover top-level symbols in Python files
 
-All operations are project-aware and automatically update imports and references throughout your codebase.
+Rope-backed refactorings update affected imports and references throughout your codebase.
+See [Rope feature coverage](docs/rope-feature-coverage.rst) for the full tool inventory, limitations, and unexposed capabilities.
 
 ## Installation
 
