@@ -15,7 +15,7 @@ A Model Context Protocol (MCP) server that provides Python refactoring capabilit
 - **List Symbols** - Discover top-level symbols in Python files
 
 Rope-backed refactorings update affected imports and references throughout your codebase.
-See [Rope feature coverage](docs/rope-feature-coverage.rst) for the full tool inventory, limitations, and unexposed capabilities.
+See [Rope feature coverage](docs/rope-feature-coverage.org) for the full tool inventory, limitations, and unexposed capabilities.
 
 ## Installation
 
