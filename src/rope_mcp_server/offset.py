@@ -32,52 +32,92 @@ def _line_col_to_offset(content: str, line: int, col: int) -> int:
     return offset + col
 
 
+def _line_starts(content: str) -> List[int]:
+    """Return the character offset at which each line starts."""
+    starts = [0]
+    for line in content.split("\n")[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
+
+
+_DefNode = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _def_name_col(lines: List[str], node: _DefNode) -> int:
+    """Return the 0-based column of a class/def name on its definition line.
+
+    The search starts after the 'class'/'def'/'async def' keyword so that short
+    names (e.g. ``f`` or ``s``) are not matched inside the keyword itself.
+    """
+    if isinstance(node, ast.ClassDef):
+        keyword = "class"
+    elif isinstance(node, ast.AsyncFunctionDef):
+        keyword = "async def"
+    else:
+        keyword = "def"
+    line_content = lines[node.lineno - 1]
+    keyword_col = line_content.find(keyword.split()[0], node.col_offset)
+    search_from = (keyword_col if keyword_col != -1 else node.col_offset) + len(keyword)
+    name_col = line_content.find(node.name, search_from)
+    if name_col == -1:
+        name_col = node.col_offset + len(keyword) + 1
+    return name_col
+
+
 def find_symbol_offset(
     content: str,
     symbol_name: str,
     symbol_type: Literal["class", "function", "any"] = "any",
+    top_level_only: bool = False,
 ) -> int:
     """Find the byte offset of a symbol in Python source code.
 
     The offset points to the start of the symbol name (not the 'def'/'class' keyword).
+    A top-level definition is preferred. A nested definition (e.g. a method) is
+    only used when it is the unique match.
 
     Args:
         content: Python source code
         symbol_name: Name of the symbol to find
         symbol_type: Type filter - "class", "function", or "any"
+        top_level_only: Only consider module-level definitions
 
     Returns:
         Byte offset pointing to the symbol name
 
     Raises:
-        ValueError: If symbol not found
+        ValueError: If symbol not found or the name is ambiguous
     """
     tree = ast.parse(content)
+    lines = content.split("\n")
+    starts = _line_starts(content)
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and symbol_type in ("class", "any"):
-            if node.name == symbol_name:
-                # node.col_offset points to 'class', we need to offset to the name
-                line_content = content.split("\n")[node.lineno - 1]
-                # Find the actual position of the class name in the line
-                name_col = line_content.find(symbol_name, node.col_offset)
-                if name_col == -1:
-                    name_col = node.col_offset + len("class ")
-                return _line_col_to_offset(content, node.lineno, name_col)
+    wanted: tuple[type, ...] = ()
+    if symbol_type in ("class", "any"):
+        wanted += (ast.ClassDef,)
+    if symbol_type in ("function", "any"):
+        wanted += (ast.FunctionDef, ast.AsyncFunctionDef)
 
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and symbol_type in (
-            "function",
-            "any",
-        ):
-            if node.name == symbol_name:
-                line_content = content.split("\n")[node.lineno - 1]
-                # Find the actual position of the function name in the line
-                name_col = line_content.find(symbol_name, node.col_offset)
-                if name_col == -1:
-                    # Fallback: after 'def ' or 'async def '
-                    keyword = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
-                    name_col = node.col_offset + len(keyword)
-                return _line_col_to_offset(content, node.lineno, name_col)
+    def offset_of(node: _DefNode) -> int:
+        return starts[node.lineno - 1] + _def_name_col(lines, node)
+
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, wanted) and node.name == symbol_name:
+            return offset_of(node)
+
+    if not top_level_only:
+        nested = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, wanted) and node.name == symbol_name
+        ]
+        if len(nested) == 1:
+            return offset_of(nested[0])
+        if len(nested) > 1:
+            locations = ", ".join(f"line {n.lineno}" for n in nested)
+            raise ValueError(
+                f"Symbol '{symbol_name}' is ambiguous: defined at {locations}"
+            )
 
     raise ValueError(f"Symbol '{symbol_name}' of type '{symbol_type}' not found")
 
@@ -94,39 +134,36 @@ def list_top_level_symbols(content: str) -> List[SymbolInfo]:
         List of SymbolInfo objects
     """
     tree = ast.parse(content)
+    lines = content.split("\n")
+    starts = _line_starts(content)
     symbols = []
 
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.ClassDef):
-            line_content = content.split("\n")[node.lineno - 1]
-            name_col = line_content.find(node.name, node.col_offset)
-            if name_col == -1:
-                name_col = node.col_offset + len("class ")
-            byte_offset = _line_col_to_offset(content, node.lineno, name_col)
-            symbols.append(
-                SymbolInfo(
-                    name=node.name,
-                    type="class",
-                    line=node.lineno,
-                    col_offset=name_col,
-                    byte_offset=byte_offset,
-                )
-            )
+    def char_col(lineno: int, utf8_col: int) -> int:
+        # ast col_offset values are UTF-8 byte offsets; convert to characters.
+        return len(lines[lineno - 1].encode("utf-8")[:utf8_col].decode("utf-8"))
 
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            line_content = content.split("\n")[node.lineno - 1]
-            name_col = line_content.find(node.name, node.col_offset)
-            if name_col == -1:
-                keyword = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
-                name_col = node.col_offset + len(keyword)
-            byte_offset = _line_col_to_offset(content, node.lineno, name_col)
+    def add_variable(target: ast.Name) -> None:
+        col = char_col(target.lineno, target.col_offset)
+        symbols.append(
+            SymbolInfo(
+                name=target.id,
+                type="variable",
+                line=target.lineno,
+                col_offset=col,
+                byte_offset=starts[target.lineno - 1] + col,
+            )
+        )
+
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            name_col = _def_name_col(lines, node)
             symbols.append(
                 SymbolInfo(
                     name=node.name,
-                    type="function",
+                    type="class" if isinstance(node, ast.ClassDef) else "function",
                     line=node.lineno,
                     col_offset=name_col,
-                    byte_offset=byte_offset,
+                    byte_offset=starts[node.lineno - 1] + name_col,
                 )
             )
 
@@ -134,30 +171,11 @@ def list_top_level_symbols(content: str) -> List[SymbolInfo]:
             # Module-level variable assignments
             for target in node.targets:
                 if isinstance(target, ast.Name):
-                    byte_offset = _line_col_to_offset(content, node.lineno, target.col_offset)
-                    symbols.append(
-                        SymbolInfo(
-                            name=target.id,
-                            type="variable",
-                            line=node.lineno,
-                            col_offset=target.col_offset,
-                            byte_offset=byte_offset,
-                        )
-                    )
+                    add_variable(target)
 
-        elif isinstance(node, ast.AnnAssign) and node.target:
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             # Annotated assignments like: foo: int = 5
-            if isinstance(node.target, ast.Name):
-                byte_offset = _line_col_to_offset(content, node.lineno, node.target.col_offset)
-                symbols.append(
-                    SymbolInfo(
-                        name=node.target.id,
-                        type="variable",
-                        line=node.lineno,
-                        col_offset=node.target.col_offset,
-                        byte_offset=byte_offset,
-                    )
-                )
+            add_variable(node.target)
 
     return symbols
 
@@ -172,5 +190,15 @@ def line_col_to_offset(content: str, line: int, col: int) -> int:
 
     Returns:
         Byte offset into the content
+
+    Raises:
+        ValueError: If the line or column is outside the content
     """
+    lines = content.split("\n")
+    if line < 1 or line > len(lines):
+        raise ValueError(f"Line {line} is out of range (1-{len(lines)})")
+    if col < 0 or col > len(lines[line - 1]):
+        raise ValueError(
+            f"Column {col} is out of range for line {line} (0-{len(lines[line - 1])})"
+        )
     return _line_col_to_offset(content, line, col)

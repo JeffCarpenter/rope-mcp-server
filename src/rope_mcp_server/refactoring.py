@@ -1,7 +1,10 @@
 """Core refactoring functions (without MCP decorators)."""
 
+import ast
 import json
 import os
+import re
+import shutil
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -23,6 +26,35 @@ from .rope_utils import (
 )
 
 
+def _path_to_import(path: str) -> str:
+    """Convert a relative file/folder path to a dotted import path.
+
+    "app/views/foo_extra.py" -> "app.views.foo_extra"; "app/views/foo/" -> "app.views.foo"
+    """
+    normalized = path.replace("\\", "/").strip("/").removesuffix(".py")
+    return normalized.replace("/", ".")
+
+
+def _iter_project_python_files(project_root: Path) -> Iterator[Path]:
+    """Yield .py files under project_root, skipping hidden dirs and __pycache__."""
+    for dirpath, dirnames, filenames in os.walk(project_root):
+        dirnames[:] = [
+            d for d in dirnames if not d.startswith(".") and d != "__pycache__"
+        ]
+        for filename in filenames:
+            if filename.endswith(".py"):
+                yield Path(dirpath) / filename
+
+
+def _import_regex(dotted: str, allow_submodules: bool) -> re.Pattern[str]:
+    """Match `from X`/`import X` statements for exactly the module X.
+
+    With allow_submodules, `X.sub` also matches; otherwise only X itself.
+    """
+    tail = r"(?![\w])" if allow_submodules else r"(?![\w.])"
+    return re.compile(rf"^\s*(?:from|import)\s+{re.escape(dotted)}{tail}", re.MULTILINE)
+
+
 def _find_conflicting_files(
     project_path: str,
     module_path: str,
@@ -41,61 +73,27 @@ def _find_conflicting_files(
         List of (file_path, content) tuples for conflicting files
     """
     project_root = Path(project_path)
+    module_rel = Path(module_path)
 
-    # Convert paths to import patterns
-    # module_path: "app/views/foo_extra.py" -> "app.views.foo_extra" or "app/views/foo_extra"
-    module_import = module_path.replace("/", ".").replace("\\", ".").rstrip(".py")
-    if module_import.endswith(".py"):
-        module_import = module_import[:-3]
-
-    # dest_folder: "app/views/foo" or "app/views/foo/" -> "app.views.foo" or "app/views/foo"
-    dest_import = dest_folder.rstrip("/").replace("/", ".").replace("\\", ".")
+    # Whole-name matches only: "app.views.foo" must not match "app.views.foo_extra"
+    dest_pattern = _import_regex(_path_to_import(dest_folder), allow_submodules=True)
+    module_pattern = _import_regex(_path_to_import(module_path), allow_submodules=False)
 
     conflicting_files = []
 
-    for py_file in project_root.rglob("*.py"):
+    for py_file in _iter_project_python_files(project_root):
+        rel = py_file.relative_to(project_root)
         # Skip the module being moved itself
-        rel_path = str(py_file.relative_to(project_root))
-        if rel_path == module_path:
-            continue
-
-        # Skip files in .ropeproject, __pycache__, etc.
-        if any(part.startswith(".") or part == "__pycache__" for part in py_file.parts):
+        if rel == module_rel:
             continue
 
         try:
             content = py_file.read_text()
-        except Exception:
+        except (OSError, UnicodeDecodeError):
             continue
 
-        # Check if file imports from both places
-        has_dest_import = False
-        has_module_import = False
-
-        # Patterns to match imports (both "from x import" and "import x")
-        # Using both dot and slash notation for safety
-        dest_patterns = [
-            f"from {dest_import}",
-            f"import {dest_import}",
-            f"from {dest_folder.rstrip('/')}",
-        ]
-        module_patterns = [
-            f"from {module_import}",
-            f"import {module_import}",
-        ]
-
-        for pattern in dest_patterns:
-            if pattern in content:
-                has_dest_import = True
-                break
-
-        for pattern in module_patterns:
-            if pattern in content:
-                has_module_import = True
-                break
-
-        if has_dest_import and has_module_import:
-            conflicting_files.append((rel_path, content))
+        if dest_pattern.search(content) and module_pattern.search(content):
+            conflicting_files.append((str(rel), content))
 
     return conflicting_files
 
@@ -140,51 +138,84 @@ def _hide_conflicting_files(
                 hidden.rename(original)
 
 
+def _relative_import_rewrites(
+    file_rel_path: str,
+    module_path: str,
+    dest_folder: str,
+    new_name: str,
+) -> dict[str, str]:
+    """Map old relative module references to new ones for one importing file.
+
+    Only rewrites references whose meaning is known from the file's location:
+    files inside the destination package and files beside the original module.
+    """
+    old_name = Path(module_path).stem
+    file_pkg = _path_to_import(os.path.dirname(file_rel_path))
+    dest_pkg = _path_to_import(dest_folder)
+    module_pkg = _path_to_import(os.path.dirname(module_path))
+
+    rewrites: dict[str, str] = {}
+    if file_pkg == dest_pkg:
+        rewrites[f".{old_name}"] = f".{new_name}"
+        if module_pkg == dest_pkg.rpartition(".")[0]:
+            rewrites[f"..{old_name}"] = f".{new_name}"
+    elif file_pkg == module_pkg:
+        prefix = f"{module_pkg}." if module_pkg else ""
+        if dest_pkg.startswith(prefix) and dest_pkg != module_pkg:
+            rewrites[f".{old_name}"] = f".{dest_pkg[len(prefix):]}.{new_name}"
+    return rewrites
+
+
 def _fix_imports_in_file(
     file_path: Path,
     old_import: str,
     new_import: str,
+    relative_rewrites: dict[str, str] | None = None,
 ) -> bool:
     """Fix imports in a single file after move operation.
 
-    Handles both absolute and relative imports.
+    Handles both absolute and relative imports. Read/write errors propagate.
 
     Args:
         file_path: Path to the file to fix
         old_import: Old import path (e.g., "app.views.foo_extra")
         new_import: New import path (e.g., "app.views.foo.extra")
+        relative_rewrites: Old-to-new relative module references
+            (e.g., {".foo_extra": ".extra"}), see _relative_import_rewrites
 
     Returns:
         True if file was modified, False otherwise
     """
-    try:
-        content = file_path.read_text()
-        original_content = content
+    content = file_path.read_text()
+    original_content = content
 
-        # Fix absolute imports
-        # "from app.views.foo_extra import X" -> "from app.views.foo.extra import X"
-        # "import app.views.foo_extra" -> "import app.views.foo.extra"
-        content = content.replace(f"from {old_import} import", f"from {new_import} import")
-        content = content.replace(f"import {old_import}", f"import {new_import}")
+    # Fix absolute imports, matching the whole module name only
+    # "from app.views.foo_extra import X" -> "from app.views.foo.extra import X"
+    # "import app.views.foo_extra" -> "import app.views.foo.extra"
+    content = re.sub(
+        rf"\b(from|import)(\s+){re.escape(old_import)}(?![\w.])",
+        lambda m: f"{m.group(1)}{m.group(2)}{new_import}",
+        content,
+    )
+    # Fix qualified uses after "import app.views.foo_extra", e.g. app.views.foo_extra.X
+    content = re.sub(
+        rf"(?<![\w.]){re.escape(old_import)}(?=\.\w)",
+        lambda m: new_import,
+        content,
+    )
 
-        # Fix relative imports (for files in the same package)
-        # "from .foo_extra import X" -> "from .extra import X"
-        old_module_name = old_import.split(".")[-1]  # e.g., "service_contractor_extra"
-        new_module_name = new_import.split(".")[-1]  # e.g., "extra"
+    # Fix relative imports, e.g. "from .foo_extra import X" -> "from .extra import X"
+    for old_rel, new_rel in (relative_rewrites or {}).items():
+        content = re.sub(
+            rf"\bfrom(\s+){re.escape(old_rel)}(?=\s+import\b)",
+            lambda m, new_rel=new_rel: f"from{m.group(1)}{new_rel}",
+            content,
+        )
 
-        if old_module_name != new_module_name:
-            # Replace relative imports
-            content = content.replace(
-                f"from .{old_module_name} import",
-                f"from .{new_module_name} import"
-            )
-
-        if content != original_content:
-            file_path.write_text(content)
-            return True
-        return False
-    except Exception:
-        return False
+    if content != original_content:
+        file_path.write_text(content)
+        return True
+    return False
 
 
 def list_symbols(project_path: str, file_path: str) -> str:
@@ -235,8 +266,8 @@ def move_symbol(
         resource = get_resource(project, source_file)
         content = resource.read()
 
-        # Find symbol offset
-        offset = find_symbol_offset(content, symbol_name)
+        # Find symbol offset (top-level only: a method would yield a MoveMethod)
+        offset = find_symbol_offset(content, symbol_name, top_level_only=True)
 
         # Create destination file if it doesn't exist
         dest_resource = create_file_if_not_exists(project, dest_file)
@@ -346,6 +377,8 @@ def extract_method(
         )
     except RefactoringError as e:
         return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
+    except ValueError as e:
+        return json.dumps({"success": False, "error": str(e)})
     except Exception as e:
         return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
 
@@ -378,9 +411,10 @@ def inline_variable(
             raise ValueError(f"Line {line} is out of range")
 
         line_content = lines[line - 1]
-        col = line_content.find(variable_name)
-        if col == -1:
+        match = re.search(rf"(?<![\w.]){re.escape(variable_name)}(?!\w)", line_content)
+        if match is None:
             raise ValueError(f"Variable '{variable_name}' not found on line {line}")
+        col = match.start()
 
         offset = line_col_to_offset(content, line, col)
 
@@ -494,21 +528,17 @@ def move_and_rename_module(
                 new_name = module_name  # No rename needed
 
         # Calculate import paths for later fixing
-        old_import = module_path.replace("/", ".").replace("\\", ".")
-        if old_import.endswith(".py"):
-            old_import = old_import[:-3]
+        old_import = _path_to_import(module_path)
 
         final_module_path = os.path.join(dest_folder, f"{new_name}.py")
-        new_import = final_module_path.replace("/", ".").replace("\\", ".")
-        if new_import.endswith(".py"):
-            new_import = new_import[:-3]
+        new_import = _path_to_import(final_module_path)
 
         # Find files that would cause Rope to crash
         conflicting_files = _find_conflicting_files(project_path, module_path, dest_folder)
         manually_fixed_files = []
 
         # Hide conflicting files, do the move, then restore and fix
-        with _hide_conflicting_files(project_path, conflicting_files) as _:
+        with _hide_conflicting_files(project_path, conflicting_files):
             # Need to get project AFTER hiding files so Rope doesn't see them
             project = get_project(project_path)
 
@@ -538,9 +568,16 @@ def move_and_rename_module(
 
         # After context manager exits, files are restored.
         # Now fix imports in the previously hidden files.
+        unfixed_files = []
         for rel_path, _ in conflicting_files:
             file_path = Path(project_path) / rel_path
-            if _fix_imports_in_file(file_path, old_import, new_import):
+            rewrites = _relative_import_rewrites(rel_path, module_path, dest_folder, new_name)
+            try:
+                fixed = _fix_imports_in_file(file_path, old_import, new_import, rewrites)
+            except (OSError, UnicodeDecodeError) as e:
+                unfixed_files.append(f"{rel_path}: {e}")
+                continue
+            if fixed:
                 manually_fixed_files.append(rel_path)
                 all_changed_files.add(rel_path)
 
@@ -553,6 +590,8 @@ def move_and_rename_module(
             "new_path": final_module_path,
         }
 
+        if unfixed_files:
+            result["unfixed_files"] = unfixed_files
         if manually_fixed_files:
             result["manually_fixed_files"] = manually_fixed_files
             result["note"] = (
@@ -567,14 +606,35 @@ def move_and_rename_module(
         return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
 
 
+def _deepen_relative_imports(source: str) -> str:
+    """Add one leading dot to every relative import in source.
+
+    Needed when a module `pkg/foo.py` becomes `pkg/foo/__init__.py`: its package
+    changes from `pkg` to `pkg.foo`, so `from .bar import X` must become
+    `from ..bar import X` to keep pointing at `pkg.bar`.
+    """
+    tree = ast.parse(source)
+    lines = source.split("\n")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level > 0:
+            line = lines[node.lineno - 1]
+            # ast col_offset is a UTF-8 byte offset; convert to characters.
+            col = len(line.encode("utf-8")[: node.col_offset].decode("utf-8"))
+            lines[node.lineno - 1] = line[:col] + re.sub(
+                r"^from(\s+)\.", r"from\1..", line[col:], count=1
+            )
+    return "\n".join(lines)
+
+
 def convert_module_to_init(
     project_path: str,
     module_path: str,
 ) -> str:
     """Convert a module file into a package by moving it to __init__.py.
 
-    Transforms `foo.py` into `foo/__init__.py`. No import changes needed
-    since the import path stays the same!
+    Transforms `foo.py` into `foo/__init__.py`. Imports of the module stay the
+    same; relative imports inside the module gain one leading dot so they keep
+    resolving against the original package.
 
     Example:
         `views/customer_order.py` becomes `views/customer_order/__init__.py`
@@ -590,9 +650,6 @@ def convert_module_to_init(
     Returns:
         JSON with success status and new path
     """
-    import os
-    import shutil
-
     try:
         # Parse module path
         if not module_path.endswith('.py'):
@@ -617,11 +674,22 @@ def convert_module_to_init(
                 "Remove it first or use a clean state."
             )
 
+        with open(full_module_path, encoding="utf-8") as f:
+            source = f.read()
+        new_source = _deepen_relative_imports(source)
+
         # Create package directory
         os.makedirs(pkg_dir)
 
         # Move module to __init__.py
-        shutil.move(full_module_path, init_path)
+        try:
+            shutil.move(full_module_path, init_path)
+        except OSError:
+            shutil.rmtree(pkg_dir, ignore_errors=True)
+            raise
+        if new_source != source:
+            with open(init_path, "w", encoding="utf-8") as f:
+                f.write(new_source)
 
         # Calculate relative paths for output
         rel_pkg_dir = os.path.join(module_dir, module_name) if module_dir else module_name
@@ -632,7 +700,14 @@ def convert_module_to_init(
                 "success": True,
                 "new_path": rel_init_path,
                 "package_dir": rel_pkg_dir,
-                "message": f"Moved {module_path} to {rel_init_path}. No import changes needed!",
+                "message": (
+                    f"Moved {module_path} to {rel_init_path}. "
+                    + (
+                        "Relative imports inside the module were adjusted."
+                        if new_source != source
+                        else "No import changes needed!"
+                    )
+                ),
             },
             indent=2,
         )
@@ -664,8 +739,6 @@ def convert_module_to_package(
     Returns:
         JSON with success status and list of changed files
     """
-    import os
-
     try:
         project = get_project(project_path)
 
@@ -691,58 +764,68 @@ def convert_module_to_package(
                 "Remove it first or use a clean state."
             )
 
+        module_resource = get_resource(project, module_path)
+
         # Step 1: Create temporary package
         project.root.create_folder(temp_pkg_path)
-        temp_pkg_resource = project.get_resource(temp_pkg_path)
-        temp_pkg_resource.create_file('__init__.py')
+        moved = False
+        try:
+            temp_pkg_resource = project.get_resource(temp_pkg_path)
+            temp_pkg_resource.create_file('__init__.py')
 
-        # Step 2: Move module to temporary package
-        module_resource = get_resource(project, module_path)
-        mover = MoveModule(project, module_resource)
-        move_changes = mover.get_changes(temp_pkg_resource)
-        project.do(move_changes)
+            # Step 2: Move module to temporary package
+            mover = MoveModule(project, module_resource)
+            move_changes = mover.get_changes(temp_pkg_resource)
+            project.do(move_changes)
+            moved = True
+
+            # Step 3: Rename temporary package to final name
+            temp_pkg_resource = project.get_resource(temp_pkg_path)
+            renamer = Rename(project, temp_pkg_resource, None)
+            rename_changes = renamer.get_changes(module_name)
+            project.do(rename_changes)
+        except Exception:
+            # Roll back so the project is not left with a half-done conversion
+            if moved:
+                project.history.undo()
+            if project.root.has_child(temp_pkg_path):
+                project.get_resource(temp_pkg_path).remove()
+            raise
 
         all_changed_files = set(get_changed_files(move_changes))
-
-        # Step 3: Rename temporary package to final name
-        temp_pkg_resource = project.get_resource(temp_pkg_path)
-        renamer = Rename(project, temp_pkg_resource, None)
-        rename_changes = renamer.get_changes(module_name)
-        project.do(rename_changes)
 
         all_changed_files.update(get_changed_files(rename_changes))
 
         # Update paths in changed_files to reflect final state
-        final_changed_files = []
-        for f in all_changed_files:
-            # Replace temp package name with final name
-            f = f.replace(temp_pkg_name, module_name)
-            # Remove the old module.py if it's in the list (it was moved)
-            if f != module_path:
-                final_changed_files.append(f)
+        # (a set: the temp and final package paths collapse to the same entry)
+        final_changed_files = {
+            f.replace(temp_pkg_name, module_name) for f in all_changed_files
+        }
+        # Remove the old module.py if it's in the list (it was moved)
+        final_changed_files.discard(module_path)
 
         # Add the final module location
         final_module_path = os.path.join(final_pkg_path, f"{module_name}.py")
-        if final_module_path not in final_changed_files:
-            final_changed_files.append(final_module_path)
+        final_changed_files.add(final_module_path)
 
         # Search for string references that may need manual fixing
-        # (e.g., mock.patch, lazy imports, etc.)
-        import subprocess
-
-        old_import_path = f"{module_dir.replace('/', '.')}.{module_name}".lstrip('.')
-        grep_result = subprocess.run(
-            ["grep", "-r", "-n", f'"{old_import_path}', project_path,
-             "--include=*.py"],
-            capture_output=True, text=True
+        # (e.g., mock.patch, lazy imports, etc.). Matches quoted strings that
+        # start with the old dotted path but not the new one ("pkg.foo.foo").
+        old_import_path = _path_to_import(module_path)
+        string_ref = re.compile(
+            rf"""["']{re.escape(old_import_path)}(?!\w)(?!\.{re.escape(module_name)}(?!\w))"""
         )
+        project_root = Path(project_path)
         potential_string_refs = []
-        if grep_result.stdout.strip():
-            for line in grep_result.stdout.strip().split('\n'):
-                # Make paths relative to project
-                if line.startswith(project_path):
-                    line = line[len(project_path):].lstrip('/')
-                potential_string_refs.append(line)
+        for py_file in _iter_project_python_files(project_root):
+            try:
+                file_lines = py_file.read_text().splitlines()
+            except (OSError, UnicodeDecodeError):
+                continue
+            rel = py_file.relative_to(project_root).as_posix()
+            for lineno, text in enumerate(file_lines, start=1):
+                if string_ref.search(text):
+                    potential_string_refs.append(f"{rel}:{lineno}:{text}")
 
         result = {
             "success": True,

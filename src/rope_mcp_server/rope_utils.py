@@ -1,5 +1,6 @@
 """Rope utility functions for project caching and change handling."""
 
+import atexit
 from pathlib import Path
 from typing import Dict, List
 
@@ -26,7 +27,12 @@ def get_project(path: str, ropefolder: str | None = ".ropeproject") -> Project:
         # Use 'from module import symbol' style instead of 'import module'
         project.prefs.imports = ImportPrefs(preferred_import_style="from-global")
         _project_cache[resolved_path] = project
-    return _project_cache[resolved_path]
+        return project
+    project = _project_cache[resolved_path]
+    # Files may have been edited outside Rope since the last call. Without this,
+    # Rope keeps using stale cached modules and misses references.
+    project.validate()
+    return project
 
 
 def close_project(path: str) -> None:
@@ -56,6 +62,10 @@ def close_all_projects() -> None:
     _project_cache.clear()
 
 
+# Flush Rope's history and object database when the server process exits.
+atexit.register(close_all_projects)
+
+
 def get_changed_files(changes) -> List[str]:
     """Extract list of changed file paths from Rope ChangeSet.
 
@@ -65,11 +75,11 @@ def get_changed_files(changes) -> List[str]:
     Returns:
         List of relative file paths that were changed
     """
-    changed_files = []
-    for change in changes.get_changed_resources():
-        if isinstance(change, Resource):
-            changed_files.append(change.path)
-    return changed_files
+    return sorted(
+        change.path
+        for change in changes.get_changed_resources()
+        if isinstance(change, Resource)
+    )
 
 
 def get_resource(project: Project, file_path: str) -> Resource:
