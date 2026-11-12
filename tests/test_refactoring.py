@@ -3,7 +3,9 @@
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -923,10 +925,13 @@ class TestMcpTools:
     """Calls through the registered MCP tools, as a client would make them."""
 
     async def test_tool_parameters_match_function_signature(self):
+        from fastmcp import Client
+
         from rope_mcp_server.server import mcp
 
-        tools = await mcp.get_tools()
-        params = tools["rename_symbol"].parameters
+        async with Client(mcp) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+        params = tools["rename_symbol"].inputSchema
         assert set(params["properties"]) == {
             "project_path",
             "file_path",
@@ -966,3 +971,92 @@ class TestMcpTools:
             "success": False,
             "error": "module_path must be a .py file, got: a.txt",
         }
+
+
+class TestPathsStayInProject:
+    """No tool may read or write a file outside the project directory."""
+
+    @pytest.fixture
+    def layout(self, tmp_path):
+        """tmp_path/proj is the project; everything else in tmp_path is outside it."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        (project / "a.py").write_text("x = 1\nclass Foo:\n    pass\n")
+        (project / "pkg").mkdir()
+        (project / "pkg" / "__init__.py").write_text("")
+        (tmp_path / "outside.py").write_text("x = 1\nclass Foo:\n    pass\n")
+        (tmp_path / "outdir").mkdir()
+        (tmp_path / "outdir" / "__init__.py").write_text("")
+        (project / "link.py").symlink_to(tmp_path / "outside.py")
+        (project / "linkdir").symlink_to(tmp_path / "outdir")
+        yield tmp_path, project
+        close_all_projects()
+
+    @staticmethod
+    def _outside_snapshot(tmp_path):
+        return {
+            str(p.relative_to(tmp_path)): p.read_bytes()
+            for p in sorted(tmp_path.rglob("*"))
+            if p.is_file() and not p.is_relative_to(tmp_path / "proj")
+        }
+
+    # Each call gets (project, bad path); bad paths are built per kind below.
+    SOURCE_CALLS: ClassVar[dict[str, Callable[[str, str], str]]] = {
+        "list_symbols": lambda p, bad: list_symbols(p, bad),
+        "move_symbol": lambda p, bad: move_symbol(p, bad, "Foo", "dest.py"),
+        "rename_symbol": lambda p, bad: rename_symbol(p, bad, "Foo", "Bar"),
+        "extract_method": lambda p, bad: extract_method(p, bad, 1, 0, 1, 5, "m"),
+        "inline_variable": lambda p, bad: inline_variable(p, bad, "x", 1),
+        "move_module": lambda p, bad: move_module(p, bad, "pkg"),
+        "move_and_rename_module": lambda p, bad: move_and_rename_module(p, bad, "pkg"),
+        "convert_module_to_package": lambda p, bad: convert_module_to_package(p, bad),
+        "convert_module_to_init": lambda p, bad: convert_module_to_init(p, bad),
+    }
+    DEST_CALLS: ClassVar[dict[str, Callable[[str, str], str]]] = {
+        "move_symbol": lambda p, bad: move_symbol(p, "a.py", "Foo", bad + "/x.py"),
+        "move_module": lambda p, bad: move_module(p, "a.py", bad),
+        "move_and_rename_module": lambda p, bad: move_and_rename_module(p, "a.py", bad),
+    }
+
+    @pytest.mark.parametrize("kind", ["parent", "absolute", "symlink"])
+    @pytest.mark.parametrize("tool", sorted(SOURCE_CALLS))
+    def test_source_path_outside_project_is_refused(self, layout, tool, kind):
+        tmp_path, project = layout
+        bad = {
+            "parent": "../outside.py",
+            "absolute": str(tmp_path / "outside.py"),
+            "symlink": "link.py",
+        }[kind]
+        before = self._outside_snapshot(tmp_path)
+
+        result = json.loads(self.SOURCE_CALLS[tool](str(project), bad))
+
+        assert result["success"] is False
+        assert "outside the project" in result["error"]
+        assert self._outside_snapshot(tmp_path) == before
+
+    @pytest.mark.parametrize("kind", ["parent", "absolute", "symlink"])
+    @pytest.mark.parametrize("tool", sorted(DEST_CALLS))
+    def test_destination_outside_project_is_refused(self, layout, tool, kind):
+        tmp_path, project = layout
+        bad = {
+            "parent": "../outdir",
+            "absolute": str(tmp_path / "outdir"),
+            "symlink": "linkdir",
+        }[kind]
+        before = self._outside_snapshot(tmp_path)
+
+        result = json.loads(self.DEST_CALLS[tool](str(project), bad))
+
+        assert result["success"] is False
+        assert "outside the project" in result["error"]
+        assert self._outside_snapshot(tmp_path) == before
+        assert (project / "a.py").exists()
+
+    def test_absolute_path_inside_project_still_works(self, layout):
+        _, project = layout
+
+        result = json.loads(rename_symbol(str(project), str(project / "a.py"), "Foo", "Bar"))
+
+        assert result["success"] is True, result.get("error")
+        assert "class Bar" in (project / "a.py").read_text()

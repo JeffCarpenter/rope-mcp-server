@@ -24,6 +24,7 @@ from .rope_utils import (
     get_changed_files,
     get_project,
     get_resource,
+    path_in_project,
 )
 
 P = ParamSpec("P")
@@ -50,19 +51,13 @@ def _json_errors(func: Callable[P, str]) -> Callable[P, str]:
     return wrapper
 
 
-def _path_in_project(project_path: str, path: str) -> tuple[Path, str]:
-    """Return (absolute path, path relative to project) for a path in the project.
+def _project_rel(project_path: str, path: str) -> str:
+    """Return path relative to the project with "/" separators.
 
-    Accepts relative or absolute paths. Raises ValueError if the path, or the
-    file it points to through symlinks, lies outside the project.
+    Raises ValueError if the path lies outside the project.
     """
-    root = Path(os.path.abspath(project_path))
-    full = Path(os.path.normpath(root / path))
-    if not full.is_relative_to(root) or not full.resolve().is_relative_to(
-        root.resolve()
-    ):
-        raise ValueError(f"Path '{path}' is outside the project '{project_path}'")
-    return full, os.path.relpath(full, root)
+    _, rel = path_in_project(project_path, path)
+    return rel.replace(os.sep, "/")
 
 
 def _path_to_import(path: str) -> str:
@@ -473,7 +468,7 @@ def move_module(
     resource = get_resource(project, module_path)
 
     # Get destination folder resource
-    dest_resource = project.get_resource(dest_folder)
+    dest_resource = get_resource(project, dest_folder)
 
     # Perform the move
     mover = MoveModule(project, resource)
@@ -527,6 +522,10 @@ def move_and_rename_module(
     if not module_path.endswith('.py'):
         raise ValueError(f"module_path must be a .py file, got: {module_path}")
 
+    # Refuse paths outside the project before hiding any files
+    module_path = _project_rel(project_path, module_path)
+    dest_folder = _project_rel(project_path, dest_folder)
+
     module_name = os.path.basename(module_path)[:-3]  # Remove .py
     dest_folder_name = os.path.basename(dest_folder.rstrip('/'))
 
@@ -555,7 +554,7 @@ def move_and_rename_module(
 
         # Step 1: Move module to destination
         resource = get_resource(project, module_path)
-        dest_resource = project.get_resource(dest_folder)
+        dest_resource = get_resource(project, dest_folder)
 
         mover = MoveModule(project, resource)
         move_changes = mover.get_changes(dest_resource)
@@ -567,7 +566,7 @@ def move_and_rename_module(
         moved_module_path = os.path.join(dest_folder, f"{module_name}.py")
 
         if module_name != new_name:
-            moved_resource = project.get_resource(moved_module_path)
+            moved_resource = get_resource(project, moved_module_path)
             renamer = Rename(project, moved_resource, None)
             rename_changes = renamer.get_changes(new_name)
             project.do(rename_changes)
@@ -663,7 +662,7 @@ def convert_module_to_init(
             raise ValueError(f"module_path must be a .py file, got: {module_path}")
 
         # Never touch files outside the project (absolute paths, "..", symlinks)
-        full_module, rel_module = _path_in_project(project_path, module_path)
+        full_module, rel_module = path_in_project(project_path, module_path)
         module_dir = os.path.dirname(rel_module)
         module_name = os.path.basename(rel_module)[:-3]  # Remove .py
 
@@ -754,6 +753,9 @@ def convert_module_to_package(
     # Parse module path
     if not module_path.endswith('.py'):
         raise ValueError(f"module_path must be a .py file, got: {module_path}")
+
+    # Refuse paths outside the project before creating anything
+    module_path = _project_rel(project_path, module_path)
 
     module_dir = os.path.dirname(module_path)
     module_name = os.path.basename(module_path)[:-3]  # Remove .py

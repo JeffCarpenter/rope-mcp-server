@@ -1,6 +1,7 @@
 """Rope utility functions for project caching and change handling."""
 
 import atexit
+import os
 from pathlib import Path
 from typing import Dict, List
 
@@ -82,17 +83,49 @@ def get_changed_files(changes) -> List[str]:
     )
 
 
+def path_in_project(project_path: str, path: str) -> tuple[Path, str]:
+    """Return (absolute path, path relative to project) for a path in the project.
+
+    Accepts relative or absolute paths. Raises ValueError if the path, or the
+    file it points to through symlinks, lies outside the project. The relative
+    path is "." for the project root itself.
+    """
+    root = Path(os.path.abspath(project_path))
+    full = Path(os.path.normpath(root / path))
+    real_root = root.resolve()
+    real_full = full.resolve()
+    if not real_full.is_relative_to(real_root):
+        raise ValueError(f"Path '{path}' is outside the project '{project_path}'")
+    if full.is_relative_to(root):
+        return full, os.path.relpath(full, root)
+    # Absolute path through another spelling of the root (e.g. a symlinked root)
+    return real_full, os.path.relpath(real_full, real_root)
+
+
+def _rope_name(project: Project, path: str) -> str:
+    """Convert a user path to Rope's resource name, refusing paths outside the project.
+
+    Rope joins names onto the project root without checking them, so "../x.py"
+    would reach outside the project and "/abs/x.py" would be misread as relative.
+    """
+    _, rel = path_in_project(project.address, path)
+    return "" if rel == "." else rel.replace(os.sep, "/")
+
+
 def get_resource(project: Project, file_path: str) -> Resource:
     """Get a Rope Resource for a file path.
 
     Args:
         project: Rope Project instance
-        file_path: Path relative to project root
+        file_path: Path relative to project root, or absolute inside it
 
     Returns:
         Rope Resource object
+
+    Raises:
+        ValueError: If the path lies outside the project
     """
-    return project.get_resource(file_path)
+    return project.get_resource(_rope_name(project, file_path))
 
 
 def create_file_if_not_exists(project: Project, file_path: str) -> Resource:
@@ -100,14 +133,18 @@ def create_file_if_not_exists(project: Project, file_path: str) -> Resource:
 
     Args:
         project: Rope Project instance
-        file_path: Path relative to project root
+        file_path: Path relative to project root, or absolute inside it
 
     Returns:
         Rope Resource object
+
+    Raises:
+        ValueError: If the path lies outside the project
     """
+    name = _rope_name(project, file_path)
     try:
-        return project.get_resource(file_path)
+        return project.get_resource(name)
     except Exception:
         # Create the file
-        project.root.create_file(file_path)
-        return project.get_resource(file_path)
+        project.root.create_file(name)
+        return project.get_resource(name)
