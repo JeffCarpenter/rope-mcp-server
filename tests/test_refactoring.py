@@ -1,6 +1,7 @@
 """Tests for Rope MCP Server refactoring tools."""
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -597,6 +598,56 @@ urlpatterns = []
         assert result["success"] is False
         assert "does not exist" in result["error"]
 
+    def test_convert_module_rejects_absolute_path_outside_project(self, tmp_path):
+        project = tmp_path / "proj"
+        project.mkdir()
+        outside = tmp_path / "outside.py"
+        outside.write_text("x = 1\n")
+
+        result = json.loads(convert_module_to_init(str(project), str(outside)))
+
+        assert result["success"] is False
+        assert "outside the project" in result["error"]
+        assert outside.read_text() == "x = 1\n"
+        assert not (tmp_path / "outside").exists()
+
+    def test_convert_module_rejects_parent_traversal(self, tmp_path):
+        project = tmp_path / "proj"
+        project.mkdir()
+        outside = tmp_path / "outside.py"
+        outside.write_text("x = 1\n")
+
+        result = json.loads(convert_module_to_init(str(project), "../outside.py"))
+
+        assert result["success"] is False
+        assert "outside the project" in result["error"]
+        assert outside.read_text() == "x = 1\n"
+        assert not (tmp_path / "outside").exists()
+
+    def test_convert_module_rejects_symlink_leaving_project(self, tmp_path):
+        project = tmp_path / "proj"
+        project.mkdir()
+        outside = tmp_path / "outside.py"
+        outside.write_text("from .a import b\n")
+        (project / "link.py").symlink_to(outside)
+
+        result = json.loads(convert_module_to_init(str(project), "link.py"))
+
+        assert result["success"] is False
+        assert "outside the project" in result["error"]
+        assert outside.read_text() == "from .a import b\n"
+
+    def test_convert_module_accepts_absolute_path_inside_project(self, temp_project):
+        (temp_project / "utils.py").write_text("def helper(): pass\n")
+
+        result = json.loads(
+            convert_module_to_init(str(temp_project), str(temp_project / "utils.py"))
+        )
+
+        assert result["success"] is True, result.get("error")
+        assert result["new_path"] == os.path.join("utils", "__init__.py")
+        assert (temp_project / "utils" / "__init__.py").exists()
+
 
 class TestMoveAndRenameModule:
     """Tests for move_and_rename_module tool."""
@@ -734,7 +785,8 @@ result = help_func()
             move_and_rename_module(str(temp_project), "folder", "dest")
         )
         assert result["success"] is False
-        assert "must be a .py file" in result["error"]
+        # Input errors are reported plainly, not as "Unexpected error: ..."
+        assert result["error"] == "module_path must be a .py file, got: folder"
 
     def test_move_with_conflicting_imports_workaround(self, temp_project):
         """Test workaround for Rope bug with conflicting imports.
@@ -865,3 +917,52 @@ urlpatterns = []
         # Check that urls.py absolute import was also fixed
         urls_content = (temp_project / "urls.py").read_text()
         assert "from views.service_contractor.extra import ServiceContractorExtraView" in urls_content
+
+
+class TestMcpTools:
+    """Calls through the registered MCP tools, as a client would make them."""
+
+    async def test_tool_parameters_match_function_signature(self):
+        from rope_mcp_server.server import mcp
+
+        tools = await mcp.get_tools()
+        params = tools["rename_symbol"].parameters
+        assert set(params["properties"]) == {
+            "project_path",
+            "file_path",
+            "symbol_name",
+            "new_name",
+        }
+        assert set(params["required"]) == set(params["properties"])
+
+    async def test_tool_call_success_and_error(self, temp_project):
+        from fastmcp import Client
+
+        from rope_mcp_server.server import mcp
+
+        (temp_project / "a.py").write_text("class Foo:\n    pass\n")
+
+        async with Client(mcp) as client:
+            ok = await client.call_tool(
+                "rename_symbol",
+                {
+                    "project_path": str(temp_project),
+                    "file_path": "a.py",
+                    "symbol_name": "Foo",
+                    "new_name": "Bar",
+                },
+            )
+            err = await client.call_tool(
+                "move_and_rename_module",
+                {
+                    "project_path": str(temp_project),
+                    "module_path": "a.txt",
+                    "dest_folder": "pkg",
+                },
+            )
+
+        assert json.loads(ok.data) == {"success": True, "changed_files": ["a.py"]}
+        assert json.loads(err.data) == {
+            "success": False,
+            "error": "module_path must be a .py file, got: a.txt",
+        }

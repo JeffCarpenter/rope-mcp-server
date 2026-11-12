@@ -7,8 +7,9 @@ import re
 import shutil
 from contextlib import contextmanager
 from dataclasses import asdict
+from functools import wraps
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, ParamSpec
 
 from rope.base.exceptions import RefactoringError
 from rope.refactor.extract import ExtractMethod
@@ -24,6 +25,44 @@ from .rope_utils import (
     get_project,
     get_resource,
 )
+
+P = ParamSpec("P")
+
+
+def _json_errors(func: Callable[P, str]) -> Callable[P, str]:
+    """Report a refactoring tool's exceptions as a JSON failure result.
+
+    RefactoringError means Rope refused the change; ValueError means bad input
+    and its message is shown as is. Anything else is reported as unexpected.
+    """
+
+    @wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> str:
+        try:
+            return func(*args, **kwargs)
+        except RefactoringError as e:
+            return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
+        except Exception as e:
+            return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+
+    return wrapper
+
+
+def _path_in_project(project_path: str, path: str) -> tuple[Path, str]:
+    """Return (absolute path, path relative to project) for a path in the project.
+
+    Accepts relative or absolute paths. Raises ValueError if the path, or the
+    file it points to through symlinks, lies outside the project.
+    """
+    root = Path(os.path.abspath(project_path))
+    full = Path(os.path.normpath(root / path))
+    if not full.is_relative_to(root) or not full.resolve().is_relative_to(
+        root.resolve()
+    ):
+        raise ValueError(f"Path '{path}' is outside the project '{project_path}'")
+    return full, os.path.relpath(full, root)
 
 
 def _path_to_import(path: str) -> str:
@@ -242,6 +281,7 @@ def list_symbols(project_path: str, file_path: str) -> str:
         return json.dumps({"success": False, "error": str(e)})
 
 
+@_json_errors
 def move_symbol(
     project_path: str,
     source_file: str,
@@ -261,35 +301,29 @@ def move_symbol(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        project = get_project(project_path)
-        resource = get_resource(project, source_file)
-        content = resource.read()
+    project = get_project(project_path)
+    resource = get_resource(project, source_file)
+    content = resource.read()
 
-        # Find symbol offset (top-level only: a method would yield a MoveMethod)
-        offset = find_symbol_offset(content, symbol_name, top_level_only=True)
+    # Find symbol offset (top-level only: a method would yield a MoveMethod)
+    offset = find_symbol_offset(content, symbol_name, top_level_only=True)
 
-        # Create destination file if it doesn't exist
-        dest_resource = create_file_if_not_exists(project, dest_file)
+    # Create destination file if it doesn't exist
+    dest_resource = create_file_if_not_exists(project, dest_file)
 
-        # Perform the move
-        mover = create_move(project, resource, offset)
-        changes = mover.get_changes(dest_resource)
-        project.do(changes)
+    # Perform the move
+    mover = create_move(project, resource, offset)
+    changes = mover.get_changes(dest_resource)
+    project.do(changes)
 
-        changed_files = get_changed_files(changes)
-        return json.dumps(
-            {"success": True, "changed_files": changed_files},
-            indent=2,
-        )
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except ValueError as e:
-        return json.dumps({"success": False, "error": str(e)})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+    changed_files = get_changed_files(changes)
+    return json.dumps(
+        {"success": True, "changed_files": changed_files},
+        indent=2,
+    )
 
 
+@_json_errors
 def rename_symbol(
     project_path: str,
     file_path: str,
@@ -307,32 +341,26 @@ def rename_symbol(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        project = get_project(project_path)
-        resource = get_resource(project, file_path)
-        content = resource.read()
+    project = get_project(project_path)
+    resource = get_resource(project, file_path)
+    content = resource.read()
 
-        # Find symbol offset
-        offset = find_symbol_offset(content, symbol_name)
+    # Find symbol offset
+    offset = find_symbol_offset(content, symbol_name)
 
-        # Perform the rename
-        renamer = Rename(project, resource, offset)
-        changes = renamer.get_changes(new_name)
-        project.do(changes)
+    # Perform the rename
+    renamer = Rename(project, resource, offset)
+    changes = renamer.get_changes(new_name)
+    project.do(changes)
 
-        changed_files = get_changed_files(changes)
-        return json.dumps(
-            {"success": True, "changed_files": changed_files},
-            indent=2,
-        )
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except ValueError as e:
-        return json.dumps({"success": False, "error": str(e)})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+    changed_files = get_changed_files(changes)
+    return json.dumps(
+        {"success": True, "changed_files": changed_files},
+        indent=2,
+    )
 
 
+@_json_errors
 def extract_method(
     project_path: str,
     file_path: str,
@@ -356,33 +384,27 @@ def extract_method(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        project = get_project(project_path)
-        resource = get_resource(project, file_path)
-        content = resource.read()
+    project = get_project(project_path)
+    resource = get_resource(project, file_path)
+    content = resource.read()
 
-        # Convert line/col to byte offsets
-        start_offset = line_col_to_offset(content, start_line, start_col)
-        end_offset = line_col_to_offset(content, end_line, end_col)
+    # Convert line/col to byte offsets
+    start_offset = line_col_to_offset(content, start_line, start_col)
+    end_offset = line_col_to_offset(content, end_line, end_col)
 
-        # Perform extraction
-        extractor = ExtractMethod(project, resource, start_offset, end_offset)
-        changes = extractor.get_changes(new_name)
-        project.do(changes)
+    # Perform extraction
+    extractor = ExtractMethod(project, resource, start_offset, end_offset)
+    changes = extractor.get_changes(new_name)
+    project.do(changes)
 
-        changed_files = get_changed_files(changes)
-        return json.dumps(
-            {"success": True, "changed_files": changed_files},
-            indent=2,
-        )
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except ValueError as e:
-        return json.dumps({"success": False, "error": str(e)})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+    changed_files = get_changed_files(changes)
+    return json.dumps(
+        {"success": True, "changed_files": changed_files},
+        indent=2,
+    )
 
 
+@_json_errors
 def inline_variable(
     project_path: str,
     file_path: str,
@@ -400,42 +422,36 @@ def inline_variable(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        project = get_project(project_path)
-        resource = get_resource(project, file_path)
-        content = resource.read()
+    project = get_project(project_path)
+    resource = get_resource(project, file_path)
+    content = resource.read()
 
-        # Find the variable on the specified line
-        lines = content.split("\n")
-        if line < 1 or line > len(lines):
-            raise ValueError(f"Line {line} is out of range")
+    # Find the variable on the specified line
+    lines = content.split("\n")
+    if line < 1 or line > len(lines):
+        raise ValueError(f"Line {line} is out of range")
 
-        line_content = lines[line - 1]
-        match = re.search(rf"(?<![\w.]){re.escape(variable_name)}(?!\w)", line_content)
-        if match is None:
-            raise ValueError(f"Variable '{variable_name}' not found on line {line}")
-        col = match.start()
+    line_content = lines[line - 1]
+    match = re.search(rf"(?<![\w.]){re.escape(variable_name)}(?!\w)", line_content)
+    if match is None:
+        raise ValueError(f"Variable '{variable_name}' not found on line {line}")
+    col = match.start()
 
-        offset = line_col_to_offset(content, line, col)
+    offset = line_col_to_offset(content, line, col)
 
-        # Perform inlining
-        inliner = InlineVariable(project, resource, offset)
-        changes = inliner.get_changes()
-        project.do(changes)
+    # Perform inlining
+    inliner = InlineVariable(project, resource, offset)
+    changes = inliner.get_changes()
+    project.do(changes)
 
-        changed_files = get_changed_files(changes)
-        return json.dumps(
-            {"success": True, "changed_files": changed_files},
-            indent=2,
-        )
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except ValueError as e:
-        return json.dumps({"success": False, "error": str(e)})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+    changed_files = get_changed_files(changes)
+    return json.dumps(
+        {"success": True, "changed_files": changed_files},
+        indent=2,
+    )
 
 
+@_json_errors
 def move_module(
     project_path: str,
     module_path: str,
@@ -453,29 +469,25 @@ def move_module(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        project = get_project(project_path)
-        resource = get_resource(project, module_path)
+    project = get_project(project_path)
+    resource = get_resource(project, module_path)
 
-        # Get destination folder resource
-        dest_resource = project.get_resource(dest_folder)
+    # Get destination folder resource
+    dest_resource = project.get_resource(dest_folder)
 
-        # Perform the move
-        mover = MoveModule(project, resource)
-        changes = mover.get_changes(dest_resource)
-        project.do(changes)
+    # Perform the move
+    mover = MoveModule(project, resource)
+    changes = mover.get_changes(dest_resource)
+    project.do(changes)
 
-        changed_files = get_changed_files(changes)
-        return json.dumps(
-            {"success": True, "changed_files": changed_files},
-            indent=2,
-        )
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+    changed_files = get_changed_files(changes)
+    return json.dumps(
+        {"success": True, "changed_files": changed_files},
+        indent=2,
+    )
 
 
+@_json_errors
 def move_and_rename_module(
     project_path: str,
     module_path: str,
@@ -512,98 +524,93 @@ def move_and_rename_module(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        if not module_path.endswith('.py'):
-            raise ValueError(f"module_path must be a .py file, got: {module_path}")
+    if not module_path.endswith('.py'):
+        raise ValueError(f"module_path must be a .py file, got: {module_path}")
 
-        module_name = os.path.basename(module_path)[:-3]  # Remove .py
-        dest_folder_name = os.path.basename(dest_folder.rstrip('/'))
+    module_name = os.path.basename(module_path)[:-3]  # Remove .py
+    dest_folder_name = os.path.basename(dest_folder.rstrip('/'))
 
-        # Auto-detect new name by stripping destination folder prefix
-        if new_name is None:
-            prefix = f"{dest_folder_name}_"
-            if module_name.startswith(prefix):
-                new_name = module_name[len(prefix):]
-            else:
-                new_name = module_name  # No rename needed
+    # Auto-detect new name by stripping destination folder prefix
+    if new_name is None:
+        prefix = f"{dest_folder_name}_"
+        if module_name.startswith(prefix):
+            new_name = module_name[len(prefix):]
+        else:
+            new_name = module_name  # No rename needed
 
-        # Calculate import paths for later fixing
-        old_import = _path_to_import(module_path)
+    # Calculate import paths for later fixing
+    old_import = _path_to_import(module_path)
 
-        final_module_path = os.path.join(dest_folder, f"{new_name}.py")
-        new_import = _path_to_import(final_module_path)
+    final_module_path = os.path.join(dest_folder, f"{new_name}.py")
+    new_import = _path_to_import(final_module_path)
 
-        # Find files that would cause Rope to crash
-        conflicting_files = _find_conflicting_files(project_path, module_path, dest_folder)
-        manually_fixed_files = []
+    # Find files that would cause Rope to crash
+    conflicting_files = _find_conflicting_files(project_path, module_path, dest_folder)
+    manually_fixed_files = []
 
-        # Hide conflicting files, do the move, then restore and fix
-        with _hide_conflicting_files(project_path, conflicting_files):
-            # Need to get project AFTER hiding files so Rope doesn't see them
-            project = get_project(project_path)
+    # Hide conflicting files, do the move, then restore and fix
+    with _hide_conflicting_files(project_path, conflicting_files):
+        # Need to get project AFTER hiding files so Rope doesn't see them
+        project = get_project(project_path)
 
-            # Step 1: Move module to destination
-            resource = get_resource(project, module_path)
-            dest_resource = project.get_resource(dest_folder)
+        # Step 1: Move module to destination
+        resource = get_resource(project, module_path)
+        dest_resource = project.get_resource(dest_folder)
 
-            mover = MoveModule(project, resource)
-            move_changes = mover.get_changes(dest_resource)
-            project.do(move_changes)
+        mover = MoveModule(project, resource)
+        move_changes = mover.get_changes(dest_resource)
+        project.do(move_changes)
 
-            all_changed_files = set(get_changed_files(move_changes))
+        all_changed_files = set(get_changed_files(move_changes))
 
-            # Step 2: Rename if needed
-            moved_module_path = os.path.join(dest_folder, f"{module_name}.py")
+        # Step 2: Rename if needed
+        moved_module_path = os.path.join(dest_folder, f"{module_name}.py")
 
-            if module_name != new_name:
-                moved_resource = project.get_resource(moved_module_path)
-                renamer = Rename(project, moved_resource, None)
-                rename_changes = renamer.get_changes(new_name)
-                project.do(rename_changes)
+        if module_name != new_name:
+            moved_resource = project.get_resource(moved_module_path)
+            renamer = Rename(project, moved_resource, None)
+            rename_changes = renamer.get_changes(new_name)
+            project.do(rename_changes)
 
-                all_changed_files.update(get_changed_files(rename_changes))
-                # Update the path in changed files
-                all_changed_files.discard(moved_module_path)
-                all_changed_files.add(final_module_path)
+            all_changed_files.update(get_changed_files(rename_changes))
+            # Update the path in changed files
+            all_changed_files.discard(moved_module_path)
+            all_changed_files.add(final_module_path)
 
-        # After context manager exits, files are restored.
-        # Now fix imports in the previously hidden files.
-        unfixed_files = []
-        for rel_path, _ in conflicting_files:
-            file_path = Path(project_path) / rel_path
-            rewrites = _relative_import_rewrites(rel_path, module_path, dest_folder, new_name)
-            try:
-                fixed = _fix_imports_in_file(file_path, old_import, new_import, rewrites)
-            except (OSError, UnicodeDecodeError) as e:
-                unfixed_files.append(f"{rel_path}: {e}")
-                continue
-            if fixed:
-                manually_fixed_files.append(rel_path)
-                all_changed_files.add(rel_path)
+    # After context manager exits, files are restored.
+    # Now fix imports in the previously hidden files.
+    unfixed_files = []
+    for rel_path, _ in conflicting_files:
+        file_path = Path(project_path) / rel_path
+        rewrites = _relative_import_rewrites(rel_path, module_path, dest_folder, new_name)
+        try:
+            fixed = _fix_imports_in_file(file_path, old_import, new_import, rewrites)
+        except (OSError, UnicodeDecodeError) as e:
+            unfixed_files.append(f"{rel_path}: {e}")
+            continue
+        if fixed:
+            manually_fixed_files.append(rel_path)
+            all_changed_files.add(rel_path)
 
-        # Remove old module path from changed files
-        all_changed_files.discard(module_path)
+    # Remove old module path from changed files
+    all_changed_files.discard(module_path)
 
-        result = {
-            "success": True,
-            "changed_files": sorted(all_changed_files),
-            "new_path": final_module_path,
-        }
+    result = {
+        "success": True,
+        "changed_files": sorted(all_changed_files),
+        "new_path": final_module_path,
+    }
 
-        if unfixed_files:
-            result["unfixed_files"] = unfixed_files
-        if manually_fixed_files:
-            result["manually_fixed_files"] = manually_fixed_files
-            result["note"] = (
-                "Some files had conflicting imports and were fixed manually. "
-                "Please verify the imports are correct."
-            )
+    if unfixed_files:
+        result["unfixed_files"] = unfixed_files
+    if manually_fixed_files:
+        result["manually_fixed_files"] = manually_fixed_files
+        result["note"] = (
+            "Some files had conflicting imports and were fixed manually. "
+            "Please verify the imports are correct."
+        )
 
-        return json.dumps(result, indent=2)
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+    return json.dumps(result, indent=2)
 
 
 def _deepen_relative_imports(source: str) -> str:
@@ -655,12 +662,14 @@ def convert_module_to_init(
         if not module_path.endswith('.py'):
             raise ValueError(f"module_path must be a .py file, got: {module_path}")
 
-        module_dir = os.path.dirname(module_path)
-        module_name = os.path.basename(module_path)[:-3]  # Remove .py
+        # Never touch files outside the project (absolute paths, "..", symlinks)
+        full_module, rel_module = _path_in_project(project_path, module_path)
+        module_dir = os.path.dirname(rel_module)
+        module_name = os.path.basename(rel_module)[:-3]  # Remove .py
 
         # Full paths
-        full_module_path = os.path.join(project_path, module_path)
-        pkg_dir = os.path.join(project_path, module_dir, module_name) if module_dir else os.path.join(project_path, module_name)
+        full_module_path = str(full_module)
+        pkg_dir = str(full_module.parent / module_name)
         init_path = os.path.join(pkg_dir, "__init__.py")
 
         # Check source exists
@@ -715,6 +724,7 @@ def convert_module_to_init(
         return json.dumps({"success": False, "error": str(e)})
 
 
+@_json_errors
 def convert_module_to_package(
     project_path: str,
     module_path: str,
@@ -739,108 +749,103 @@ def convert_module_to_package(
     Returns:
         JSON with success status and list of changed files
     """
-    try:
-        project = get_project(project_path)
+    project = get_project(project_path)
 
-        # Parse module path
-        if not module_path.endswith('.py'):
-            raise ValueError(f"module_path must be a .py file, got: {module_path}")
+    # Parse module path
+    if not module_path.endswith('.py'):
+        raise ValueError(f"module_path must be a .py file, got: {module_path}")
 
-        module_dir = os.path.dirname(module_path)
-        module_name = os.path.basename(module_path)[:-3]  # Remove .py
+    module_dir = os.path.dirname(module_path)
+    module_name = os.path.basename(module_path)[:-3]  # Remove .py
 
-        # Temporary package name (must be different to trigger import updates)
-        temp_pkg_name = f"{module_name}__rope_tmp_pkg__"
-        temp_pkg_path = os.path.join(module_dir, temp_pkg_name) if module_dir else temp_pkg_name
+    # Temporary package name (must be different to trigger import updates)
+    temp_pkg_name = f"{module_name}__rope_tmp_pkg__"
+    temp_pkg_path = os.path.join(module_dir, temp_pkg_name) if module_dir else temp_pkg_name
 
-        # Final package path
-        final_pkg_path = os.path.join(module_dir, module_name) if module_dir else module_name
+    # Final package path
+    final_pkg_path = os.path.join(module_dir, module_name) if module_dir else module_name
 
-        # Check if target directory already exists
-        full_final_path = os.path.join(project_path, final_pkg_path)
-        if os.path.exists(full_final_path):
-            raise ValueError(
-                f"Directory '{final_pkg_path}' already exists. "
-                "Remove it first or use a clean state."
-            )
-
-        module_resource = get_resource(project, module_path)
-
-        # Step 1: Create temporary package
-        project.root.create_folder(temp_pkg_path)
-        moved = False
-        try:
-            temp_pkg_resource = project.get_resource(temp_pkg_path)
-            temp_pkg_resource.create_file('__init__.py')
-
-            # Step 2: Move module to temporary package
-            mover = MoveModule(project, module_resource)
-            move_changes = mover.get_changes(temp_pkg_resource)
-            project.do(move_changes)
-            moved = True
-
-            # Step 3: Rename temporary package to final name
-            temp_pkg_resource = project.get_resource(temp_pkg_path)
-            renamer = Rename(project, temp_pkg_resource, None)
-            rename_changes = renamer.get_changes(module_name)
-            project.do(rename_changes)
-        except Exception:
-            # Roll back so the project is not left with a half-done conversion
-            if moved:
-                project.history.undo()
-            if project.root.has_child(temp_pkg_path):
-                project.get_resource(temp_pkg_path).remove()
-            raise
-
-        all_changed_files = set(get_changed_files(move_changes))
-
-        all_changed_files.update(get_changed_files(rename_changes))
-
-        # Update paths in changed_files to reflect final state
-        # (a set: the temp and final package paths collapse to the same entry)
-        final_changed_files = {
-            f.replace(temp_pkg_name, module_name) for f in all_changed_files
-        }
-        # Remove the old module.py if it's in the list (it was moved)
-        final_changed_files.discard(module_path)
-
-        # Add the final module location
-        final_module_path = os.path.join(final_pkg_path, f"{module_name}.py")
-        final_changed_files.add(final_module_path)
-
-        # Search for string references that may need manual fixing
-        # (e.g., mock.patch, lazy imports, etc.). Matches quoted strings that
-        # start with the old dotted path but not the new one ("pkg.foo.foo").
-        old_import_path = _path_to_import(module_path)
-        string_ref = re.compile(
-            rf"""["']{re.escape(old_import_path)}(?!\w)(?!\.{re.escape(module_name)}(?!\w))"""
+    # Check if target directory already exists
+    full_final_path = os.path.join(project_path, final_pkg_path)
+    if os.path.exists(full_final_path):
+        raise ValueError(
+            f"Directory '{final_pkg_path}' already exists. "
+            "Remove it first or use a clean state."
         )
-        project_root = Path(project_path)
-        potential_string_refs = []
-        for py_file in _iter_project_python_files(project_root):
-            try:
-                file_lines = py_file.read_text().splitlines()
-            except (OSError, UnicodeDecodeError):
-                continue
-            rel = py_file.relative_to(project_root).as_posix()
-            for lineno, text in enumerate(file_lines, start=1):
-                if string_ref.search(text):
-                    potential_string_refs.append(f"{rel}:{lineno}:{text}")
 
-        result = {
-            "success": True,
-            "changed_files": sorted(final_changed_files),
-            "new_module_path": final_module_path,
-        }
+    module_resource = get_resource(project, module_path)
 
-        if potential_string_refs:
-            result["warning_string_references"] = potential_string_refs
+    # Step 1: Create temporary package
+    project.root.create_folder(temp_pkg_path)
+    moved = False
+    try:
+        temp_pkg_resource = project.get_resource(temp_pkg_path)
+        temp_pkg_resource.create_file('__init__.py')
 
-        return json.dumps(result, indent=2)
-    except RefactoringError as e:
-        return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
-    except Exception as e:
-        return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
+        # Step 2: Move module to temporary package
+        mover = MoveModule(project, module_resource)
+        move_changes = mover.get_changes(temp_pkg_resource)
+        project.do(move_changes)
+        moved = True
+
+        # Step 3: Rename temporary package to final name
+        temp_pkg_resource = project.get_resource(temp_pkg_path)
+        renamer = Rename(project, temp_pkg_resource, None)
+        rename_changes = renamer.get_changes(module_name)
+        project.do(rename_changes)
+    except Exception:
+        # Roll back so the project is not left with a half-done conversion
+        if moved:
+            project.history.undo()
+        if project.root.has_child(temp_pkg_path):
+            project.get_resource(temp_pkg_path).remove()
+        raise
+
+    all_changed_files = set(get_changed_files(move_changes))
+
+    all_changed_files.update(get_changed_files(rename_changes))
+
+    # Update paths in changed_files to reflect final state
+    # (a set: the temp and final package paths collapse to the same entry)
+    final_changed_files = {
+        f.replace(temp_pkg_name, module_name) for f in all_changed_files
+    }
+    # Remove the old module.py if it's in the list (it was moved)
+    final_changed_files.discard(module_path)
+
+    # Add the final module location
+    final_module_path = os.path.join(final_pkg_path, f"{module_name}.py")
+    final_changed_files.add(final_module_path)
+
+    # Search for string references that may need manual fixing
+    # (e.g., mock.patch, lazy imports, etc.). Matches quoted strings that
+    # start with the old dotted path but not the new one ("pkg.foo.foo").
+    old_import_path = _path_to_import(module_path)
+    string_ref = re.compile(
+        rf"""["']{re.escape(old_import_path)}(?!\w)(?!\.{re.escape(module_name)}(?!\w))"""
+    )
+    project_root = Path(project_path)
+    potential_string_refs = []
+    for py_file in _iter_project_python_files(project_root):
+        try:
+            file_lines = py_file.read_text().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        rel = py_file.relative_to(project_root).as_posix()
+        for lineno, text in enumerate(file_lines, start=1):
+            if string_ref.search(text):
+                potential_string_refs.append(f"{rel}:{lineno}:{text}")
+
+    result = {
+        "success": True,
+        "changed_files": sorted(final_changed_files),
+        "new_module_path": final_module_path,
+    }
+
+    if potential_string_refs:
+        result["warning_string_references"] = potential_string_refs
+
+    return json.dumps(result, indent=2)
 
 
 def close_rope_project(project_path: str) -> str:
