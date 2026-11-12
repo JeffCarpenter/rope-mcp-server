@@ -54,10 +54,11 @@ def _json_errors(func: Callable[P, str]) -> Callable[P, str]:
 def _project_rel(project_path: str, path: str) -> str:
     """Return path relative to the project with "/" separators.
 
-    Raises ValueError if the path lies outside the project.
+    The project root itself is "". Raises ValueError if the path lies outside
+    the project.
     """
     _, rel = path_in_project(project_path, path)
-    return rel.replace(os.sep, "/")
+    return "" if rel == "." else rel.replace(os.sep, "/")
 
 
 def _path_to_import(path: str) -> str:

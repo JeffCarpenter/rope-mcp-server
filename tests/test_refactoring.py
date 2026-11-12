@@ -1060,3 +1060,18 @@ class TestPathsStayInProject:
 
         assert result["success"] is True, result.get("error")
         assert "class Bar" in (project / "a.py").read_text()
+
+    @pytest.mark.parametrize("dest", ["", "."])
+    def test_move_and_rename_module_to_project_root(self, temp_project, dest):
+        (temp_project / "pkg").mkdir()
+        (temp_project / "pkg" / "__init__.py").write_text("")
+        (temp_project / "pkg" / "foo.py").write_text("def f():\n    return 1\n")
+        (temp_project / "main.py").write_text("from pkg.foo import f\nprint(f())\n")
+
+        result = json.loads(move_and_rename_module(str(temp_project), "pkg/foo.py", dest))
+
+        assert result["success"] is True, result.get("error")
+        assert result["new_path"] == "foo.py"
+        assert "foo.py" in result["changed_files"]
+        assert (temp_project / "foo.py").exists()
+        assert (temp_project / "main.py").read_text().startswith("from foo import f\n")
