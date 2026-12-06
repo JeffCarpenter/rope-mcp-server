@@ -6,7 +6,7 @@ import tokenize
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import List, Literal
+from typing import Literal
 
 
 @dataclass
@@ -36,7 +36,7 @@ def _line_col_to_offset(content: str, line: int, col: int) -> int:
     return offset + col
 
 
-def _line_starts(content: str) -> List[int]:
+def _line_starts(content: str) -> list[int]:
     """Return the character offset at which each line starts."""
     starts = [0]
     for line in content.split("\n")[:-1]:
@@ -118,10 +118,12 @@ def find_symbol_offset(
     if symbol_type in ("function", "any"):
         wanted += (ast.FunctionDef, ast.AsyncFunctionDef)
 
-    matches = [
+    matches: list[_DefNode] = [
         node
         for node in tree.body
-        if isinstance(node, wanted) and node.name == normalized_name
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and isinstance(node, wanted)
+        and node.name == normalized_name
     ]
     if matches:
         # A conditional definition shares the module binding. A type filter
@@ -133,7 +135,9 @@ def find_symbol_offset(
         matches = [
             node
             for node in ast.walk(tree)
-            if isinstance(node, wanted) and node.name == normalized_name
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and isinstance(node, wanted)
+            and node.name == normalized_name
         ]
 
     if len(matches) > 1:
@@ -147,7 +151,7 @@ def find_symbol_offset(
     raise ValueError(f"Symbol '{symbol_name}' of type '{symbol_type}' not found")
 
 
-def list_top_level_symbols(content: str) -> List[SymbolInfo]:
+def list_top_level_symbols(content: str) -> list[SymbolInfo]:
     """List all top-level symbols in Python source code.
 
     Returns classes, functions, and module-level variable assignments.

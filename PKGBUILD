@@ -9,7 +9,7 @@ url='https://github.com/JeffCarpenter/rope-mcp-server'
 license=('MIT')
 depends=('python>=3.12' 'python-fastmcp>=2.14.3' 'python-rope>=1.14.0')
 makedepends=('git' 'python-build' 'python-hatchling' 'python-installer')
-checkdepends=('python-pytest>=1:9.0.2' 'python-pytest-asyncio>=1.3.0')
+checkdepends=('python-hypothesis' 'python-pytest>=1:9.0.2' 'python-pytest-asyncio>=1.3.0')
 options=('!debug')
 
 # The Python sources come from the local working tree, including uncommitted changes.

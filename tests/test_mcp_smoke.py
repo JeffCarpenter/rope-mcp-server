@@ -1,5 +1,6 @@
 """Exercise all registered Rope tools through an in-process MCP client."""
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -186,7 +187,8 @@ async def test_refactoring(
         assert not (smoke_project / path).exists(), path
 
     # Use a fresh interpreter so imports cannot reuse pre-refactoring modules.
-    result = subprocess.run(
+    result = await asyncio.to_thread(
+        subprocess.run,
         [
             sys.executable,
             "-I",
@@ -195,6 +197,7 @@ async def test_refactoring(
             f"import sys; sys.path.insert(0, sys.argv[1]); {runtime_check}",
             str(smoke_project),
         ],
+        check=False,
         capture_output=True,
         text=True,
         timeout=10,

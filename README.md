@@ -202,15 +202,25 @@ project_path: /path/to/your/project
 ## Development
 
 ```bash
-# Install dependencies
-uv sync
+# Install the locked development dependencies
+uv sync --locked --group dev
+
+# Lint the project and type-check the source and test harnesses
+uv run --locked ruff check .
+uv run --locked mypy
 
 # Run tests
-uv run pytest tests/ -v
+uv run --locked pytest tests/ -v
 
 # Run server locally
 uv run python -m rope_mcp_server.server
 ```
+
+Mypy checks function bodies even when their signatures are unannotated. The
+standalone programs in `tests/fixtures/` are excluded from mypy's module discovery;
+the MCP smoke tests copy and execute them as separate projects. Rope 1.14.0 has no
+type stubs or `py.typed` marker, so only `rope.*` imports have a missing-types
+exception. Source and test errors are not suppressed globally.
 
 ## How it works
 

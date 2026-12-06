@@ -1,1 +1,3 @@
-from outer.initializer import run as run
+from outer.initializer import run
+
+__all__ = ["run"]

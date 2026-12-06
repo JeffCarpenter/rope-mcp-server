@@ -8,11 +8,11 @@ import re
 import shutil
 import tokenize
 import unicodedata
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from functools import wraps
 from pathlib import Path
-from typing import Callable, Iterator, ParamSpec
 
 from rope.base.exceptions import RefactoringError
 from rope.base.project import Project
@@ -32,10 +32,8 @@ from .rope_utils import (
     path_in_project,
 )
 
-P = ParamSpec("P")
 
-
-def _json_errors(func: Callable[P, str]) -> Callable[P, str]:
+def _json_errors[**P](func: Callable[P, str]) -> Callable[P, str]:
     """Report a refactoring tool's exceptions as a JSON failure result.
 
     RefactoringError means Rope refused the change; ValueError means bad input
@@ -50,7 +48,7 @@ def _json_errors(func: Callable[P, str]) -> Callable[P, str]:
             return json.dumps({"success": False, "error": f"Refactoring error: {e}"})
         except ValueError as e:
             return json.dumps({"success": False, "error": str(e)})
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - Preserve the tool's JSON error contract.
             return json.dumps({"success": False, "error": f"Unexpected error: {e}"})
 
     return wrapper
@@ -246,9 +244,12 @@ def _fix_imports_in_file(
 
     # Fix relative imports, e.g. "from .foo_extra import X" -> "from .extra import X"
     for old_rel, new_rel in (relative_rewrites or {}).items():
+        def replace_relative(match: re.Match[str], replacement: str = new_rel) -> str:
+            return f"from{match.group(1)}{replacement}"
+
         content = re.sub(
             rf"\bfrom(\s+){re.escape(old_rel)}(?=\s+import\b)",
-            lambda m, new_rel=new_rel: f"from{m.group(1)}{new_rel}",
+            replace_relative,
             content,
         )
 
@@ -279,7 +280,7 @@ def list_symbols(project_path: str, file_path: str) -> str:
             {"success": True, "symbols": [asdict(s) for s in symbols]},
             indent=2,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - Preserve the tool's JSON error contract.
         return json.dumps({"success": False, "error": str(e)})
 
 
@@ -310,7 +311,7 @@ def _validate_rope_selection(
             elif token.type == tokenize.FSTRING_END:
                 fstrings.pop()
             if token.type in (tokenize.STRING, tokenize.FSTRING_START):
-                prefix = re.match(r"[a-zA-Z]*", token.string).group()
+                prefix = re.split("[\"']", token.string, maxsplit=1)[0]
                 if prefix == name:
                     raise ValueError(
                         f"Rope cannot safely refactor '{symbol_name}': matching "
@@ -788,7 +789,7 @@ def convert_module_to_init(
             },
             indent=2,
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - Preserve the tool's JSON error contract.
         return json.dumps({"success": False, "error": str(e)})
 
 
@@ -933,5 +934,5 @@ def close_rope_project(project_path: str) -> str:
     try:
         close_project(project_path)
         return json.dumps({"success": True, "message": "Project closed"})
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - Preserve the tool's JSON error contract.
         return json.dumps({"success": False, "error": str(e)})

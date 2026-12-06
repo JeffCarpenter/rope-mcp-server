@@ -3,13 +3,13 @@
 import atexit
 import os
 from pathlib import Path
-from typing import Dict, List
 
+from rope.base.exceptions import ResourceNotFoundError
 from rope.base.prefs import ImportPrefs
 from rope.base.project import Project
 from rope.base.resources import Resource
 
-_project_cache: Dict[str, Project] = {}
+_project_cache: dict[str, Project] = {}
 
 
 def get_project(path: str, ropefolder: str | None = ".ropeproject") -> Project:
@@ -67,7 +67,7 @@ def close_all_projects() -> None:
 atexit.register(close_all_projects)
 
 
-def get_changed_files(changes) -> List[str]:
+def get_changed_files(changes) -> list[str]:
     """Extract list of changed file paths from Rope ChangeSet.
 
     Args:
@@ -144,7 +144,7 @@ def create_file_if_not_exists(project: Project, file_path: str) -> Resource:
     name = _rope_name(project, file_path)
     try:
         return project.get_resource(name)
-    except Exception:
+    except ResourceNotFoundError:
         # Create the file
         project.root.create_file(name)
         return project.get_resource(name)

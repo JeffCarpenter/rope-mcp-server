@@ -4,14 +4,14 @@ import ast
 import unicodedata
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given
+from hypothesis import strategies as st
 
 from rope_mcp_server.offset import (
     find_symbol_offset,
     line_col_to_offset,
     list_top_level_symbols,
 )
-
 
 IDENTIFIERS = st.text(
     alphabet="abcxyz_éΩλЖ計算K𝑥℘", min_size=1, max_size=12
@@ -67,7 +67,9 @@ def test_same_name_in_distinct_scope_preserves_module_preference(name):
 @given(name=IDENTIFIERS, prefix=st.text(alphabet="éΩ計算🙂", max_size=30))
 def test_assignment_inventory_converts_ast_bytes_to_character_columns(name, prefix):
     content = f"{prefix!r}; {name}: int = 1\n"
-    node = ast.parse(content).body[-1].target
+    assignment = ast.parse(content).body[-1]
+    assert isinstance(assignment, ast.AnnAssign)
+    node = assignment.target
     expected = len(f"{prefix!r}; ")
     assert node.col_offset == len(content[:expected].encode("utf-8"))
     symbol, = list_top_level_symbols(content)
