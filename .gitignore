@@ -11,3 +11,11 @@ wheels/
 
 # Test coverage
 .coverage
+
+# Arch packaging output (makepkg)
+/.makepkg/
+*.pkg.tar*
+
+# Local tool state
+/.remember/
+/.ruby-lsp/

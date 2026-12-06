@@ -51,103 +51,137 @@ async def test_close_rope_project(smoke_project):
     assert get_project(path) is not original
 
 
+_REFACTORING_CASES = [
+    pytest.param(
+        "rename_symbol",
+        {
+            "file_path": "labels.py",
+            "symbol_name": "label",
+            "new_name": "format_label",
+        },
+        {
+            "labels.py": "def format_label(",
+            "label_client.py": "from labels import format_label",
+        },
+        {
+            "labels.py": "def label(",
+            "label_client.py": "from labels import label\n",
+        },
+        (),
+        'import label_client; assert label_client.run() == "label:4"',
+        id="rename_symbol",
+    ),
+    pytest.param(
+        "move_symbol",
+        {
+            "source_file": "math_ops.py",
+            "symbol_name": "triple",
+            "dest_file": "new_math.py",
+        },
+        {
+            "new_math.py": "def triple(",
+            "move_client.py": "from new_math import triple",
+        },
+        {
+            "math_ops.py": "def triple(",
+            "move_client.py": "from math_ops import",
+        },
+        (),
+        "import move_client; assert move_client.run() == 15",
+        id="move_symbol",
+    ),
+    pytest.param(
+        "extract_method",
+        {
+            "file_path": "extract_case.py",
+            "start_line": 2,
+            "start_col": 4,
+            "end_line": 3,
+            "end_col": 26,
+            "new_name": "compute_adjusted",
+        },
+        {"extract_case.py": "adjusted = compute_adjusted(value)"},
+        {},
+        (),
+        "import extract_case; assert extract_case.total(4) == 11",
+        id="extract_method",
+    ),
+    pytest.param(
+        "inline_variable",
+        {"file_path": "inline_case.py", "variable_name": "delta", "line": 2},
+        {"inline_case.py": "return value + 7"},
+        {"inline_case.py": "delta"},
+        (),
+        "import inline_case; assert inline_case.offset(4) == 11",
+        id="inline_variable",
+    ),
+    pytest.param(
+        "move_module",
+        {"module_path": "move_source.py", "dest_folder": "storage"},
+        {"module_client.py": "from storage.move_source import answer"},
+        {},
+        ("move_source.py",),
+        "import module_client; assert module_client.run() == 17",
+        id="move_module",
+    ),
+    pytest.param(
+        "move_and_rename_module",
+        {"module_path": "stats_summary.py", "dest_folder": "stats"},
+        {"stats_client.py": "from stats.summary import summary"},
+        {},
+        ("stats_summary.py",),
+        'import stats_client; assert stats_client.run() == "ready"',
+        id="move_and_rename_module",
+    ),
+    pytest.param(
+        "convert_module_to_init",
+        {"module_path": "outer/initializer.py"},
+        {"outer/initializer/__init__.py": "from ..helper import scale"},
+        {},
+        ("outer/initializer.py",),
+        "import init_client; assert init_client.run() == 30",
+        id="convert_module_to_init",
+    ),
+    pytest.param(
+        "convert_module_to_package",
+        {"module_path": "leaf.py"},
+        {"leaf_client.py": "from leaf.leaf import result"},
+        {},
+        ("leaf.py",),
+        'import leaf_client; assert leaf_client.run() == "leaf"',
+        id="convert_module_to_package",
+    ),
+]
+
+
+async def test_every_registered_tool_is_smoke_tested():
+    async with Client(mcp) as client:
+        registered = {tool.name for tool in await client.list_tools()}
+    covered = {"list_symbols", "close_rope_project"} | {
+        case.values[0] for case in _REFACTORING_CASES
+    }
+    assert registered == covered
+
+
 @pytest.mark.parametrize(
-    "tool, arguments, expected_source, removed_files, runtime_check",
-    [
-        pytest.param(
-            "rename_symbol",
-            {
-                "file_path": "labels.py",
-                "symbol_name": "label",
-                "new_name": "format_label",
-            },
-            {
-                "labels.py": "def format_label(",
-                "label_client.py": "from labels import format_label",
-            },
-            (),
-            'import label_client; assert label_client.run() == "label:4"',
-            id="rename_symbol",
-        ),
-        pytest.param(
-            "move_symbol",
-            {
-                "source_file": "math_ops.py",
-                "symbol_name": "triple",
-                "dest_file": "new_math.py",
-            },
-            {
-                "new_math.py": "def triple(",
-                "move_client.py": "from new_math import triple",
-            },
-            (),
-            "import move_client; assert move_client.run() == 15",
-            id="move_symbol",
-        ),
-        pytest.param(
-            "extract_method",
-            {
-                "file_path": "extract_case.py",
-                "start_line": 2,
-                "start_col": 4,
-                "end_line": 3,
-                "end_col": 26,
-                "new_name": "compute_adjusted",
-            },
-            {"extract_case.py": "adjusted = compute_adjusted(value)"},
-            (),
-            "import extract_case; assert extract_case.total(4) == 11",
-            id="extract_method",
-        ),
-        pytest.param(
-            "inline_variable",
-            {"file_path": "inline_case.py", "variable_name": "delta", "line": 2},
-            {"inline_case.py": "return value + 7"},
-            (),
-            "import inline_case; assert inline_case.offset(4) == 11",
-            id="inline_variable",
-        ),
-        pytest.param(
-            "move_module",
-            {"module_path": "move_source.py", "dest_folder": "storage"},
-            {"module_client.py": "from storage.move_source import answer"},
-            ("move_source.py",),
-            "import module_client; assert module_client.run() == 17",
-            id="move_module",
-        ),
-        pytest.param(
-            "move_and_rename_module",
-            {"module_path": "stats_summary.py", "dest_folder": "stats"},
-            {"stats_client.py": "from stats.summary import summary"},
-            ("stats_summary.py",),
-            'import stats_client; assert stats_client.run() == "ready"',
-            id="move_and_rename_module",
-        ),
-        pytest.param(
-            "convert_module_to_init",
-            {"module_path": "outer/initializer.py"},
-            {"outer/initializer/__init__.py": "from ..helper import scale"},
-            ("outer/initializer.py",),
-            "import init_client; assert init_client.run() == 30",
-            id="convert_module_to_init",
-        ),
-        pytest.param(
-            "convert_module_to_package",
-            {"module_path": "leaf.py"},
-            {"leaf_client.py": "from leaf.leaf import result"},
-            ("leaf.py",),
-            'import leaf_client; assert leaf_client.run() == "leaf"',
-            id="convert_module_to_package",
-        ),
-    ],
+    "tool, arguments, expected_source, absent_source, removed_files, runtime_check",
+    _REFACTORING_CASES,
 )
 async def test_refactoring(
-    smoke_project, tool, arguments, expected_source, removed_files, runtime_check
+    smoke_project,
+    tool,
+    arguments,
+    expected_source,
+    absent_source,
+    removed_files,
+    runtime_check,
 ):
     await _call(smoke_project, tool, **arguments)
 
     for path, snippet in expected_source.items():
         assert snippet in (smoke_project / path).read_text(encoding="utf-8"), path
+    for path, snippet in absent_source.items():
+        assert snippet not in (smoke_project / path).read_text(encoding="utf-8"), path
     for path in removed_files:
         assert not (smoke_project / path).exists(), path
 

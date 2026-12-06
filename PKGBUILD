@@ -1,14 +1,14 @@
 # Maintainer: Jeff C <pub at jeffc dot ca>
 
 pkgname=python-rope-mcp-server
-pkgver=0.1.2
-pkgrel=2
+pkgver=0.1.2.r10.gfd76306
+pkgrel=1
 pkgdesc='MCP server for Python refactoring with Rope'
 arch=('any')
 url='https://github.com/JeffCarpenter/rope-mcp-server'
 license=('MIT')
 depends=('python>=3.12' 'python-fastmcp>=2.14.3' 'python-rope>=1.14.0')
-makedepends=('python-build' 'python-hatchling' 'python-installer')
+makedepends=('git' 'python-build' 'python-hatchling' 'python-installer')
 checkdepends=('python-pytest>=1:9.0.2' 'python-pytest-asyncio>=1.3.0')
 options=('!debug')
 
@@ -22,6 +22,13 @@ if [[ -n ${startdir:-} && ${BUILDDIR:-$startdir} -ef $startdir ]]; then
   BUILDDIR="$startdir/.makepkg"
 fi
 
+# Name the package after the checked-out commit, e.g. 0.1.2.r5.gabc1234,
+# so a build from past the v0.1.2 tag is not mistaken for 0.1.2.
+pkgver() {
+  cd "$startdir"
+  git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+}
+
 build() {
   cd "$startdir"
   rm -rf "$srcdir/dist"
@@ -29,9 +36,13 @@ build() {
 }
 
 check() {
+  # Test the built wheel, not the source tree, so packaging mistakes fail here.
+  local site_packages=$(python -c "import site; print(site.getsitepackages()[0])")
+  rm -rf "$srcdir/test-env"
+  python -m installer --destdir="$srcdir/test-env" "$srcdir"/dist/*.whl
   cd "$startdir"
-  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH="$startdir/src" python -m pytest \
-    -p pytest_asyncio.plugin
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH="$srcdir/test-env$site_packages" \
+    python -m pytest -p pytest_asyncio.plugin
 }
 
 package() {
