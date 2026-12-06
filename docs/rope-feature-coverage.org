@@ -17,8 +17,8 @@ The server exposes *10 MCP tools*:
 - =close_rope_project= closes a cached Rope project.
 
 These tools cover roughly *five of the 14 refactoring families* listed
-in Rope's
-[[https://github.com/python-rope/rope/blob/master/docs/library.rst][library documentation]]:
+in Rope 1.14.0's
+[[https://github.com/python-rope/rope/blob/1.14.0/docs/library.rst][library documentation]]:
 rename, move, extract, inline, and module-to-package conversion. Several
 families have only partial coverage. The conversion tools provide
 equivalent workflows through filesystem operations or a combination of
@@ -38,14 +38,14 @@ compose the same underlying operations.
 | Tool                        | Available behavior                                                                                | Scope and limitations                                                                                                                     |
 |-----------------------------+---------------------------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------|
 | =rename_symbol=             | Rename a class, function, or method and update references through Rope.                           | Finds a definition by its unqualified name; cannot select variables, parameters, or modules.                                              |
-| =move_symbol=               | Move a class or function into another file, updating imports through Rope.                        | Accepts a destination file, not the destination attribute required by Rope's move-method refactoring.                                     |
+| =move_symbol=               | Move a class or function defined directly in the module body into another file, updating imports through Rope. | Does not move methods, nested definitions, or definitions inside conditional suites.                                                      |
 | =move_module=               | Move a module or package into another folder, updating imports through Rope.                      | No rename argument.                                                                                                                       |
 | =move_and_rename_module=    | Move a Python module and optionally rename it, with prefix-based name detection.                  | Composes Rope move and rename operations. Includes a workaround that temporarily hides files with conflicting imports, then repairs them. |
 | =extract_method=            | Extract a selected code region as a function or method.                                           | No extract-variable operation.                                                                                                            |
 | =inline_variable=           | Inline a variable selected by name and line number.                                               | No inline-method or inline-parameter operation.                                                                                           |
 | =convert_module_to_init=    | Transform =foo.py= into =foo/__init__.py=, retaining its import path.                             | Uses filesystem operations, not a Rope refactoring.                                                                                       |
 | =convert_module_to_package= | Transform =foo.py= into =foo/foo.py= with a package =__init__.py=, updating imports through Rope. | Composes move and rename operations; may report string references that need manual review.                                                |
-| =list_symbols=              | List top-level classes, functions, and variable assignments in a file.                            | Uses Python's AST; does not provide semantic references or navigation.                                                                    |
+| =list_symbols=              | List direct module-body classes, functions, and simple-name variable assignments in a file.       | Uses Python's AST; omits destructuring assignments and definitions inside conditional suites. No semantic references or navigation.       |
 | =close_rope_project=        | Close a cached Rope project and release resources.                                                | Lifecycle management, not a refactoring.                                                                                                  |
 
 * Partial coverage
@@ -56,9 +56,47 @@ Rope's rename API supports more targets than =rename_symbol= exposes.
 The server's =find_symbol_offset= helper in
 =src/rope_mcp_server/offset.py= searches class and function definitions,
 including methods and async functions. It does not locate variable or
-parameter definitions. It also selects the first matching definition
-found by the AST walk, so duplicate names cannot be disambiguated by
-qualified name or source position.
+parameter definitions. An unqualified name selects a unique definition
+directly in the module body in preference to nested definitions. That
+candidate is rejected if another class or function binds the same name
+in module scope, including inside control-flow suites such as =if= and
+=try=. A type filter does not hide those redefinitions. If there is no
+direct match, =rename_symbol= accepts a nested definition only when the
+match is unique; =move_symbol= requires a direct module-body definition.
+Names are compared after Python's NFKC Unicode normalization.
+
+Neither tool accepts a qualified name or a source-position selector.
+Selecting an earlier duplicate by position would not isolate it in Rope:
+with Rope 1.14.0, rename can change both same-scope definitions, and move
+can move the later binding even when given the earlier definition's
+offset. Selection errors are reported before applying Rope changes or
+creating the move destination.
+
+Tool offsets and columns count Unicode characters in Rope's decoded
+source, where CRLF line endings are normalized to LF. Lines are 1-based
+and columns are 0-based. For compatibility, =list_symbols= retains the
+field name =byte_offset= for its character offset. Definition coordinates
+point to the identifier, including when an explicit line continuation
+places it after the =def= or =class= line. Inventory names follow Python's
+NFKC normalization of Unicode identifiers.
+
+Rope 1.14.0 accepts fewer identifier spellings than Python. Before rename
+or move, the server checks the selected file and Rope's project Python
+files for spellings Rope can confuse or miss. It rejects a selected
+canonical name containing non-alphanumeric characters other than
+underscores, alternate NFKC-equivalent source spellings, and other
+identifiers whose substrings Rope would mistake for the selected name.
+Ordinary names such as =café= are supported; source spellings such as =K=
+and =℘x= need these guards. Matching text in comments or string contents
+does not trigger an identifier-spelling rejection.
+
+The same checks reject a string-literal prefix equal to the selected
+name, such as =f= in =f"..."=. They also reject matching names inside an
+f-string when the source from the outer f-string start through that name
+is multiline or contains non-ASCII characters. Rope 1.14.0 can otherwise
+rewrite the prefix or calculate the wrong expression offset. These
+checks are conservative across scopes: an unrelated binding can cause a
+refusal. Single-line ASCII f-string references remain supported.
 
 There is no standalone module/package rename tool. Module rename is
 available as part of =move_and_rename_module=.
@@ -119,6 +157,6 @@ Compare those files with the upstream
 [[https://github.com/python-rope/rope/blob/master/docs/library.rst][library documentation]]
 and
 [[https://github.com/python-rope/rope/blob/master/docs/rope.rst][feature overview]]
-when adding tools or revising this inventory. The upstream links track
-Rope's default branch, so check the installed Rope version before
-relying on a particular API.
+when adding tools or revising this inventory. These maintenance links
+track Rope's default branch; the family comparison above uses 1.14.0.
+Check the installed Rope version before relying on a particular API.

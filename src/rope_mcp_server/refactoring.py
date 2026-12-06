@@ -1,10 +1,13 @@
 """Core refactoring functions (without MCP decorators)."""
 
 import ast
+import io
 import json
 import os
 import re
 import shutil
+import tokenize
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import asdict
 from functools import wraps
@@ -12,6 +15,8 @@ from pathlib import Path
 from typing import Callable, Iterator, ParamSpec
 
 from rope.base.exceptions import RefactoringError
+from rope.base.project import Project
+from rope.base.resources import Resource
 from rope.refactor.extract import ExtractMethod
 from rope.refactor.inline import InlineVariable
 from rope.refactor.move import MoveModule, create_move
@@ -262,6 +267,7 @@ def list_symbols(project_path: str, file_path: str) -> str:
 
     Returns:
         JSON with symbols: [{"name": "Foo", "type": "class", "line": 5, "byte_offset": 42}, ...]
+        Offsets and columns count characters; byte_offset is a legacy field name.
     """
     try:
         project = get_project(project_path)
@@ -275,6 +281,64 @@ def list_symbols(project_path: str, file_path: str) -> str:
         )
     except Exception as e:
         return json.dumps({"success": False, "error": str(e)})
+
+
+def _validate_rope_selection(
+    project: Project, selected_resource: Resource, symbol_name: str
+) -> None:
+    """Refuse spellings and source positions Rope can confuse or silently miss.
+
+    Rope 1.14 uses alphanumeric/underscore word boundaries, rather than
+    Python's identifier rules, and does not normalize NFKC-equivalent names.
+    Check project NAME tokens because either problem can occur in references
+    outside the selected file. Also guard literal prefixes and f-string
+    positions that Rope miscalculates using line-relative UTF-8 AST columns.
+    """
+    name = unicodedata.normalize("NFKC", symbol_name)
+    if not all(char.isalnum() or char == "_" for char in name):
+        raise ValueError(f"Rope cannot safely refactor Unicode identifier '{symbol_name}'")
+    word = re.compile(rf"\b{re.escape(name)}\b")
+    resources = {selected_resource, *project.get_python_files()}
+    for resource in sorted(resources, key=lambda item: item.path):
+        content = resource.read()
+        lines = content.split("\n")
+        fstrings: list[tuple[int, int]] = []
+        tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+        for token in tokens:
+            if token.type == tokenize.FSTRING_START:
+                fstrings.append(token.start)
+            elif token.type == tokenize.FSTRING_END:
+                fstrings.pop()
+            if token.type in (tokenize.STRING, tokenize.FSTRING_START):
+                prefix = re.match(r"[a-zA-Z]*", token.string).group()
+                if prefix == name:
+                    raise ValueError(
+                        f"Rope cannot safely refactor '{symbol_name}': matching "
+                        f"string prefix at {resource.path}:{token.start[0]}"
+                    )
+            if token.type != tokenize.NAME:
+                continue
+            if token.string == name:
+                if fstrings:
+                    line, col = fstrings[0]
+                    if (
+                        line != token.end[0]
+                        or not lines[line - 1][col : token.end[1]].isascii()
+                    ):
+                        raise ValueError(
+                            f"Rope cannot safely refactor '{symbol_name}' in a "
+                            f"Unicode or multiline f-string at {resource.path}:{line}"
+                        )
+                continue
+            if (
+                unicodedata.normalize("NFKC", token.string) == name
+                or word.search(token.string)
+            ):
+                raise ValueError(
+                    f"Rope cannot safely refactor '{symbol_name}': identifier "
+                    f"'{token.string}' at {resource.path}:{token.start[0]} "
+                    "has an incompatible Unicode spelling"
+                )
 
 
 @_json_errors
@@ -291,7 +355,7 @@ def move_symbol(
     Args:
         project_path: Root directory of the Python project
         source_file: Source file path relative to project_path
-        symbol_name: Name of the class or function to move
+        symbol_name: Unqualified name of a unique direct module-body definition
         dest_file: Destination file path (created if doesn't exist)
 
     Returns:
@@ -303,12 +367,15 @@ def move_symbol(
 
     # Find symbol offset (top-level only: a method would yield a MoveMethod)
     offset = find_symbol_offset(content, symbol_name, top_level_only=True)
+    _validate_rope_selection(project, resource, symbol_name)
+
+    # Resolve the move before creating a destination; Rope may refuse the target.
+    mover = create_move(project, resource, offset)
 
     # Create destination file if it doesn't exist
     dest_resource = create_file_if_not_exists(project, dest_file)
 
     # Perform the move
-    mover = create_move(project, resource, offset)
     changes = mover.get_changes(dest_resource)
     project.do(changes)
 
@@ -331,7 +398,7 @@ def rename_symbol(
     Args:
         project_path: Root directory of the Python project
         file_path: File containing the symbol (relative to project_path)
-        symbol_name: Current name of the symbol
+        symbol_name: Unqualified definition name; ambiguous matches are rejected
         new_name: New name for the symbol
 
     Returns:
@@ -343,6 +410,7 @@ def rename_symbol(
 
     # Find symbol offset
     offset = find_symbol_offset(content, symbol_name)
+    _validate_rope_selection(project, resource, symbol_name)
 
     # Perform the rename
     renamer = Rename(project, resource, offset)
@@ -384,7 +452,7 @@ def extract_method(
     resource = get_resource(project, file_path)
     content = resource.read()
 
-    # Convert line/col to byte offsets
+    # Convert line/col to character offsets for Rope
     start_offset = line_col_to_offset(content, start_line, start_col)
     end_offset = line_col_to_offset(content, end_line, end_col)
 

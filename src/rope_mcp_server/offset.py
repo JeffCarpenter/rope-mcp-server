@@ -1,13 +1,17 @@
 """AST-based offset calculation for finding symbols in Python files."""
 
 import ast
+import io
+import tokenize
+import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import List, Literal
 
 
 @dataclass
 class SymbolInfo:
-    """Information about a Python symbol."""
+    """A symbol's name and character coordinates (``byte_offset`` is legacy)."""
 
     name: str
     type: Literal["class", "function", "variable"]
@@ -17,7 +21,7 @@ class SymbolInfo:
 
 
 def _line_col_to_offset(content: str, line: int, col: int) -> int:
-    """Convert 1-based line and 0-based column to byte offset.
+    """Convert a 1-based line and 0-based character column to a character offset.
 
     Args:
         content: File content
@@ -25,7 +29,7 @@ def _line_col_to_offset(content: str, line: int, col: int) -> int:
         col: 0-based column offset
 
     Returns:
-        Byte offset into the content
+        Character offset into the content
     """
     lines = content.split("\n")
     offset = sum(len(line) + 1 for line in lines[: line - 1])
@@ -43,25 +47,39 @@ def _line_starts(content: str) -> List[int]:
 _DefNode = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _def_name_col(lines: List[str], node: _DefNode) -> int:
-    """Return the 0-based column of a class/def name on its definition line.
+def _definition_name_positions(content: str) -> dict[tuple[int, int], tuple[int, int]]:
+    """Map AST definition starts to the name token's (line, character column).
 
-    The search starts after the 'class'/'def'/'async def' keyword so that short
-    names (e.g. ``f`` or ``s``) are not matched inside the keyword itself.
+    AST columns count UTF-8 bytes and AST names are NFKC-normalized. Token
+    positions locate the original spelling, even after a line continuation.
+    Call only after parsing the source so each definition has a name token.
     """
-    if isinstance(node, ast.ClassDef):
-        keyword = "class"
-    elif isinstance(node, ast.AsyncFunctionDef):
-        keyword = "async def"
-    else:
-        keyword = "def"
-    line_content = lines[node.lineno - 1]
-    keyword_col = line_content.find(keyword.split()[0], node.col_offset)
-    search_from = (keyword_col if keyword_col != -1 else node.col_offset) + len(keyword)
-    name_col = line_content.find(node.name, search_from)
-    if name_col == -1:
-        name_col = node.col_offset + len(keyword) + 1
-    return name_col
+    lines = content.split("\n")
+    positions = {}
+    tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+    for token in tokens:
+        if token.type != tokenize.NAME:
+            continue
+        start = token.start
+        if token.string == "async":
+            token = next(tokens)
+        if token.type == tokenize.NAME and token.string in ("class", "def"):
+            name = next(tokens)
+            line, col = start
+            utf8_col = len(lines[line - 1][:col].encode("utf-8"))
+            positions[line, utf8_col] = name.start
+    return positions
+
+
+def _scope_definitions(node: ast.AST) -> Iterator[_DefNode]:
+    """Find definitions in one scope, including control-flow suites."""
+    pending = list(reversed(list(ast.iter_child_nodes(node))))
+    while pending:
+        child = pending.pop()
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield child
+        else:
+            pending.extend(reversed(list(ast.iter_child_nodes(child))))
 
 
 def find_symbol_offset(
@@ -70,26 +88,28 @@ def find_symbol_offset(
     symbol_type: Literal["class", "function", "any"] = "any",
     top_level_only: bool = False,
 ) -> int:
-    """Find the byte offset of a symbol in Python source code.
+    """Find the character offset of a definition's name in Python source code.
 
     The offset points to the start of the symbol name (not the 'def'/'class' keyword).
-    A top-level definition is preferred. A nested definition (e.g. a method) is
-    only used when it is the unique match.
+    A direct module-level definition is preferred, but multiple definitions
+    in that module scope are ambiguous (including control-flow suites).
+    Otherwise a nested definition is only used when it is the unique match.
+    Names are unqualified and compared using Python's NFKC normalization.
 
     Args:
         content: Python source code
         symbol_name: Name of the symbol to find
         symbol_type: Type filter - "class", "function", or "any"
-        top_level_only: Only consider module-level definitions
+        top_level_only: Only select direct module-body definitions
 
     Returns:
-        Byte offset pointing to the symbol name
+        Character offset pointing to the symbol name
 
     Raises:
         ValueError: If symbol not found or the name is ambiguous
     """
     tree = ast.parse(content)
-    lines = content.split("\n")
+    normalized_name = unicodedata.normalize("NFKC", symbol_name)
     starts = _line_starts(content)
 
     wanted: tuple[type, ...] = ()
@@ -98,26 +118,31 @@ def find_symbol_offset(
     if symbol_type in ("function", "any"):
         wanted += (ast.FunctionDef, ast.AsyncFunctionDef)
 
-    def offset_of(node: _DefNode) -> int:
-        return starts[node.lineno - 1] + _def_name_col(lines, node)
-
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, wanted) and node.name == symbol_name:
-            return offset_of(node)
-
-    if not top_level_only:
-        nested = [
+    matches = [
+        node
+        for node in tree.body
+        if isinstance(node, wanted) and node.name == normalized_name
+    ]
+    if matches:
+        # A conditional definition shares the module binding. A type filter
+        # must not hide a redefinition as a different kind of definition.
+        matches = [
+            node for node in _scope_definitions(tree) if node.name == normalized_name
+        ]
+    elif not top_level_only:
+        matches = [
             node
             for node in ast.walk(tree)
-            if isinstance(node, wanted) and node.name == symbol_name
+            if isinstance(node, wanted) and node.name == normalized_name
         ]
-        if len(nested) == 1:
-            return offset_of(nested[0])
-        if len(nested) > 1:
-            locations = ", ".join(f"line {n.lineno}" for n in nested)
-            raise ValueError(
-                f"Symbol '{symbol_name}' is ambiguous: defined at {locations}"
-            )
+
+    if len(matches) > 1:
+        locations = ", ".join(f"line {node.lineno}" for node in matches)
+        raise ValueError(f"Symbol '{symbol_name}' is ambiguous: defined at {locations}")
+    if len(matches) == 1:
+        node = matches[0]
+        line, col = _definition_name_positions(content)[node.lineno, node.col_offset]
+        return starts[line - 1] + col
 
     raise ValueError(f"Symbol '{symbol_name}' of type '{symbol_type}' not found")
 
@@ -136,6 +161,7 @@ def list_top_level_symbols(content: str) -> List[SymbolInfo]:
     tree = ast.parse(content)
     lines = content.split("\n")
     starts = _line_starts(content)
+    name_positions = _definition_name_positions(content)
     symbols = []
 
     def char_col(lineno: int, utf8_col: int) -> int:
@@ -156,14 +182,14 @@ def list_top_level_symbols(content: str) -> List[SymbolInfo]:
 
     for node in ast.iter_child_nodes(tree):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            name_col = _def_name_col(lines, node)
+            line, name_col = name_positions[node.lineno, node.col_offset]
             symbols.append(
                 SymbolInfo(
                     name=node.name,
                     type="class" if isinstance(node, ast.ClassDef) else "function",
-                    line=node.lineno,
+                    line=line,
                     col_offset=name_col,
-                    byte_offset=starts[node.lineno - 1] + name_col,
+                    byte_offset=starts[line - 1] + name_col,
                 )
             )
 
@@ -186,10 +212,10 @@ def line_col_to_offset(content: str, line: int, col: int) -> int:
     Args:
         content: File content
         line: 1-based line number
-        col: 0-based column offset
+        col: 0-based character column
 
     Returns:
-        Byte offset into the content
+        Character offset into the content
 
     Raises:
         ValueError: If the line or column is outside the content
