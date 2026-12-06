@@ -1,0 +1,4 @@
+[python-rope-mcp-server]
+source = "git"
+git = "https://github.com/JeffCarpenter/rope-mcp-server.git"
+prefix = "v"
