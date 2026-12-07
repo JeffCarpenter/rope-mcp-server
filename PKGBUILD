@@ -1,7 +1,7 @@
 # Maintainer: Jeff C <pub at jeffc dot ca>
 
 pkgname=python-rope-mcp-server
-pkgver=0.1.2.r10.gfd76306
+pkgver=0.1.2.r11.g7f22f75
 pkgrel=1
 pkgdesc='MCP server for Python refactoring with Rope'
 arch=('any')
