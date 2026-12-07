@@ -15,6 +15,7 @@ wheels/
 # Arch packaging output (makepkg)
 /.makepkg/
 *.pkg.tar*
+/log/
 
 # Local tool state
 /.remember/
