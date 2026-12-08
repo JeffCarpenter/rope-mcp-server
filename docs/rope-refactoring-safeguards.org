@@ -1,0 +1,32 @@
+#+title: Past refactoring problems and current safeguards
+
+* What went wrong
+
+- *Import rewrites and stale analysis.* When moving a module into a
+  package, Rope could replace an existing import of the package itself
+  with an import of the moved submodule. The server preserves that
+  package import when Rope has already added the submodule import. It
+  also revalidates cached projects before reuse so Rope can see edits
+  made outside the server.
+- *Collisions and partial changes.* The server checks for destination
+  file and symbol binding conflicts before applying changes. If a later
+  step fails during a move-and-rename or a module-to-package conversion,
+  the server rolls back the earlier move and its import rewrites.
+- *Filesystem boundaries and side effects.* The server validates paths
+  rather than relying on Rope to confine them to the project. It skips
+  symlinks during project-wide scans, does not load =.ropeproject=
+  configuration or save persistent Rope history, and edits the working
+  tree without staging changes in Git.
+- *Wrong symbol selection.* The server's own lookup could match =f=
+  inside =def= or =x= inside =max_x= before it called Rope. It now selects
+  the definition's name token and matches assignment names exactly.
+
+* What still needs review
+
+Dynamic imports, string references, and references Rope cannot resolve
+can still need manual updates. After a move or rename, review the diff,
+search beyond the reported =changed_files= for old names or import
+paths, and run the project's tests.
+
+See =750e467=, =6f09b3a=, and =1cf7d07= for the fixes and
+[[file:../tests/test_refactoring.py][the regression tests]] for examples.

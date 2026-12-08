@@ -56,9 +56,9 @@ Rope's rename API supports more targets than =rename_symbol= exposes.
 The server's =find_symbol_offset= helper in
 =src/rope_mcp_server/offset.py= searches class and function definitions,
 including methods and async functions. It does not locate variable or
-parameter definitions. It also selects the first matching definition
-found by the AST walk, so duplicate names cannot be disambiguated by
-qualified name or source position.
+parameter definitions. It prefers a unique top-level match and rejects
+ambiguous matches. The tool does not accept a qualified name or source
+position to disambiguate them.
 
 There is no standalone module/package rename tool. Module rename is
 available as part of =move_and_rename_module=.
@@ -105,6 +105,12 @@ Refactoring tools apply changes immediately. There are no MCP tools for
 previewing a change set, approving it before application, or invoking
 Rope's undo/redo history. Custom filesystem changes and manual import
 repairs also should not be assumed to participate in Rope's history.
+
+* Refactoring safeguards
+:PROPERTIES:
+:CUSTOM_ID: refactoring-safeguards
+:END:
+See [[file:rope-refactoring-safeguards.org][Past refactoring problems and current safeguards]].
 
 * Sources and maintenance
 :PROPERTIES:
