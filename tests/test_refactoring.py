@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +23,7 @@ from rope_mcp_server.refactoring import (
     move_symbol,
     rename_symbol,
 )
-from rope_mcp_server.rope_utils import close_all_projects
+from rope_mcp_server.rope_utils import close_all_projects, get_project
 
 
 @pytest.fixture
@@ -791,14 +793,7 @@ result = help_func()
         assert result["error"] == "module_path must be a .py file, got: folder"
 
     def test_move_with_conflicting_imports_workaround(self, temp_project):
-        """Test workaround for Rope bug with conflicting imports.
-
-        Rope crashes when a file has imports from BOTH:
-        1. The destination package (e.g., from views.service_contractor import X)
-        2. The module being moved (e.g., from views.service_contractor_extra import Y)
-
-        The workaround temporarily hides such files during the move.
-        """
+        """Preserve imports of the destination package while moving a module into it."""
         views = temp_project / "views"
         views.mkdir()
         (views / "__init__.py").write_text("")
@@ -819,8 +814,7 @@ result = help_func()
 """
         )
 
-        # Create file with CONFLICTING imports (both dest package AND module being moved)
-        # This would cause Rope to crash without the workaround
+        # This client imports from both the destination package and the module.
         (temp_project / "urls.py").write_text(
             """from views.service_contractor import ServiceContractorListView
 from views.service_contractor_extra import ServiceContractorExtraView
@@ -838,40 +832,30 @@ urlpatterns = [ServiceContractorListView, ServiceContractorExtraView]
             )
         )
 
-        # Should succeed (workaround should handle it)
         assert result["success"] is True, f"Failed: {result.get('error')}"
 
         # Module should be moved and renamed
         assert not (views / "service_contractor_extra.py").exists()
         assert (sc_pkg / "extra.py").exists()
 
-        # The conflicting file should have been fixed manually
         urls_content = (temp_project / "urls.py").read_text()
         assert "from views.service_contractor.extra import ServiceContractorExtraView" in urls_content
         # Original import should still be there
         assert "from views.service_contractor import ServiceContractorListView" in urls_content
 
-        # Result should indicate files were manually fixed
-        if "manually_fixed_files" in result:
-            assert "urls.py" in result["manually_fixed_files"]
+        assert "urls.py" in result["changed_files"]
 
     def test_move_with_conflicting_relative_imports(self, temp_project):
-        """Test that relative imports are also fixed in conflicting files.
-
-        Example: __init__.py has `from .service_contractor_extra import X`
-        which needs to become `from .extra import X`
-        """
+        """Update a valid relative import from the destination into its parent."""
         views = temp_project / "views"
         views.mkdir()
         (views / "__init__.py").write_text("")
 
-        # Create destination package with __init__.py that has BOTH imports
         sc_pkg = views / "service_contractor"
         sc_pkg.mkdir()
-        # This __init__.py imports from itself AND from the module we're moving (relative import)
         (sc_pkg / "__init__.py").write_text(
             """from .base import ServiceContractorBase
-from .service_contractor_extra import ServiceContractorExtraView
+from ..service_contractor_extra import ServiceContractorExtraView
 """
         )
         (sc_pkg / "base.py").write_text(
@@ -911,14 +895,231 @@ urlpatterns = []
         assert not (views / "service_contractor_extra.py").exists()
         assert (sc_pkg / "extra.py").exists()
 
-        # Check that __init__.py relative import was fixed
         init_content = (sc_pkg / "__init__.py").read_text()
-        assert "from .extra import ServiceContractorExtraView" in init_content
+        assert any(
+            statement in init_content
+            for statement in (
+                "from .extra import ServiceContractorExtraView",
+                "from views.service_contractor.extra import ServiceContractorExtraView",
+            )
+        )
         assert "from .base import ServiceContractorBase" in init_content  # unchanged
 
         # Check that urls.py absolute import was also fixed
         urls_content = (temp_project / "urls.py").read_text()
         assert "from views.service_contractor.extra import ServiceContractorExtraView" in urls_content
+
+
+class TestRefactoringIntegrity:
+    def test_project_open_has_no_rope_metadata(self, temp_project):
+        project = get_project(str(temp_project))
+        assert project.ropefolder is None
+        assert not (temp_project / ".ropeproject").exists()
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+    def test_move_does_not_change_git_index(self, temp_project):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-C", str(temp_project), *args],
+                check=True,
+                capture_output=True,
+                timeout=10,
+                env=env,
+            ).stdout
+
+        source = temp_project / "helper.py"
+        source.write_text("VALUE = 1\n")
+        package = temp_project / "pkg"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        git("init", "--quiet")
+        git("add", "helper.py", "pkg/__init__.py")
+        before = git("ls-files", "--stage")
+
+        result = json.loads(move_module(str(temp_project), source.name, package.name))
+
+        assert result["success"] is True, result
+        assert not source.exists()
+        assert (package / source.name).read_text() == "VALUE = 1\n"
+        assert git("ls-files", "--stage") == before
+
+    def test_inline_refuses_assignment_sharing_a_line(self, temp_project):
+        source = temp_project / "example.py"
+        original = 'def run():\n    print("count"); count = 3\n    return count\n'
+        source.write_text(original)
+
+        result = json.loads(inline_variable(str(temp_project), source.name, "count", 2))
+
+        assert result["success"] is False
+        assert source.read_text() == original
+
+    def test_rename_preserves_existing_binding_in_same_scope(self, temp_project):
+        source = temp_project / "example.py"
+        original = "def first(): return 1\ndef second(): return 2\n"
+        source.write_text(original)
+
+        result = json.loads(rename_symbol(str(temp_project), source.name, "first", "second"))
+
+        assert result["success"] is False
+        assert source.read_text() == original
+
+    def test_move_preserves_existing_binding_in_destination(self, temp_project):
+        source = temp_project / "example.py"
+        source.write_text("def total(): return 1\n")
+        target = temp_project / "other.py"
+        target.write_text("def total(): return 2\n")
+
+        result = json.loads(move_symbol(str(temp_project), source.name, "total", target.name))
+
+        assert result["success"] is False
+        assert source.read_text() == "def total(): return 1\n"
+        assert target.read_text() == "def total(): return 2\n"
+
+    def test_failed_package_conversion_restores_files(self, temp_project, monkeypatch):
+        source = temp_project / "helper.py"
+        source.write_text("VALUE = 1\n")
+        client = temp_project / "client.py"
+        client.write_text("from helper import VALUE\n")
+
+        def fail_rename(*args, **kwargs):
+            raise RuntimeError("injected rename failure")
+
+        monkeypatch.setattr("rope_mcp_server.refactoring.Rename.get_changes", fail_rename)
+        result = json.loads(convert_module_to_package(str(temp_project), source.name))
+
+        assert result["success"] is False
+        assert "injected rename failure" in result["error"]
+        assert source.read_text() == "VALUE = 1\n"
+        assert client.read_text() == "from helper import VALUE\n"
+        assert sorted(p.name for p in temp_project.glob("helper*")) == [source.name]
+
+    def test_failed_initializer_write_keeps_source(self, temp_project, monkeypatch):
+        package = temp_project / "pkg"
+        package.mkdir()
+        source = package / "helper.py"
+        original = "from .sibling import VALUE\n"
+        source.write_text(original)
+
+        def fail_copy_mode(*args, **kwargs):
+            raise OSError("injected metadata write failure")
+
+        monkeypatch.setattr("rope_mcp_server.refactoring.shutil.copymode", fail_copy_mode)
+        result = json.loads(convert_module_to_init(str(temp_project), "pkg/helper.py"))
+
+        assert result["success"] is False
+        assert "injected metadata write failure" in result["error"]
+        assert source.read_text() == original
+        assert not (package / "helper").exists()
+
+    def test_refuses_invalid_rename_without_writing(self, temp_project):
+        source = temp_project / "math_ops.py"
+        original = "def triple(value):\n    return value * 3\n"
+        source.write_text(original)
+
+        result = json.loads(rename_symbol(str(temp_project), source.name, "triple", "two words"))
+
+        assert result["success"] is False
+        assert source.read_text() == original
+
+    def test_move_preserves_existing_destination(self, temp_project):
+        package = temp_project / "pkg"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        source = temp_project / "helper.py"
+        source.write_text("VALUE = 1\n")
+        target = package / "helper.py"
+        target.write_text("VALUE = 2\n")
+
+        result = json.loads(move_module(str(temp_project), source.name, package.name))
+
+        assert result["success"] is False
+        assert source.read_text() == "VALUE = 1\n"
+        assert target.read_text() == "VALUE = 2\n"
+
+    def test_failed_second_step_restores_move_and_imports(self, temp_project, monkeypatch):
+        package = temp_project / "pkg"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        source = temp_project / "helper.py"
+        source.write_text("VALUE = 1\n")
+        client = temp_project / "client.py"
+        original = "from helper import VALUE\n"
+        client.write_text(original)
+
+        def fail_rename(*args, **kwargs):
+            raise RuntimeError("injected rename failure")
+
+        monkeypatch.setattr("rope_mcp_server.refactoring.Rename.get_changes", fail_rename)
+        result = json.loads(move_and_rename_module(str(temp_project), source.name, package.name, "moved"))
+
+        assert result["success"] is False
+        assert "injected rename failure" in result["error"]
+        assert source.read_text() == "VALUE = 1\n"
+        assert client.read_text() == original
+        assert not (package / source.name).exists()
+
+    def test_failed_symbol_move_does_not_create_destination(self, temp_project, monkeypatch):
+        source = temp_project / "helper.py"
+        source.write_text("def helper():\n    return 1\n")
+
+        def fail_move(*args, **kwargs):
+            raise RuntimeError("injected move failure")
+
+        monkeypatch.setattr("rope.refactor.move.MoveGlobal.get_changes", fail_move)
+        result = json.loads(move_symbol(str(temp_project), source.name, "helper", "new.py"))
+
+        assert result["success"] is False
+        assert not (temp_project / "new.py").exists()
+
+    def test_conflicting_imports_do_not_edit_literals_or_backup_files(self, temp_project):
+        package = temp_project / "app" / "pkg"
+        package.mkdir(parents=True)
+        (package.parent / "__init__.py").touch()
+        (package / "__init__.py").write_text("BASE = 10\n")
+        (package.parent / "extra.py").write_text("VALUE = 1\n")
+        client = temp_project / "client.py"
+        statement = 'message = "from app.extra import VALUE"'
+        client.write_text(f"import app.pkg\nimport app.extra\n{statement}\nresult = app.pkg.BASE + app.extra.VALUE\n")
+        backup = temp_project / "client.py._rope_hidden"
+        backup.write_text("unrelated data")
+
+        result = json.loads(move_and_rename_module(str(temp_project), "app/extra.py", "app/pkg", "added"))
+
+        assert result["success"] is True, result
+        assert backup.read_text() == "unrelated data"
+        assert statement in client.read_text()
+        assert "import app.pkg\n" in client.read_text()
+        assert "import app.pkg.added\n" in client.read_text()
+        assert "app.pkg.BASE + app.pkg.added.VALUE" in client.read_text()
+
+    def test_convert_preserves_encoding_and_all_relative_imports_on_a_line(self, temp_project):
+        package = temp_project / "pkg"
+        package.mkdir()
+        source = package / "helper.py"
+        source.write_bytes(b"# coding: latin-1\r\nfrom .a import x; title = 'caf\xe9'; from .b import y\r\n")
+
+        result = json.loads(convert_module_to_init(str(temp_project), "pkg/helper.py"))
+
+        assert result["success"] is True, result
+        assert (package / "helper" / "__init__.py").read_bytes() == (
+            b"# coding: latin-1\r\nfrom ..a import x; title = 'caf\xe9'; from ..b import y\r\n"
+        )
+
+    def test_symbol_position_tracks_legal_definition_spacing(self):
+        source = "async   def f(x: float):\n    pass\n"
+
+        offset = find_symbol_offset(source, "f")
+
+        assert source[offset:].startswith("f(x:")
+        assert list_top_level_symbols(source)[0].col_offset == offset
+
+    def test_duplicate_top_level_definitions_are_ambiguous(self):
+        source = "def f():\n    pass\n\ndef f():\n    pass\n"
+
+        with pytest.raises(ValueError, match="ambiguous"):
+            find_symbol_offset(source, "f")
 
 
 class TestMcpTools:
@@ -1062,16 +1263,18 @@ class TestPathsStayInProject:
         assert "class Bar" in (project / "a.py").read_text()
 
     @pytest.mark.parametrize("dest", ["", "."])
-    def test_move_and_rename_module_to_project_root(self, temp_project, dest):
+    @pytest.mark.parametrize("module", ["foo", "_foo"])
+    def test_move_and_rename_module_to_project_root(self, temp_project, dest, module):
         (temp_project / "pkg").mkdir()
         (temp_project / "pkg" / "__init__.py").write_text("")
-        (temp_project / "pkg" / "foo.py").write_text("def f():\n    return 1\n")
-        (temp_project / "main.py").write_text("from pkg.foo import f\nprint(f())\n")
+        filename = f"{module}.py"
+        (temp_project / "pkg" / filename).write_text("def f():\n    return 1\n")
+        (temp_project / "main.py").write_text(f"from pkg.{module} import f\nprint(f())\n")
 
-        result = json.loads(move_and_rename_module(str(temp_project), "pkg/foo.py", dest))
+        result = json.loads(move_and_rename_module(str(temp_project), f"pkg/{filename}", dest))
 
         assert result["success"] is True, result.get("error")
-        assert result["new_path"] == "foo.py"
-        assert "foo.py" in result["changed_files"]
-        assert (temp_project / "foo.py").exists()
-        assert (temp_project / "main.py").read_text().startswith("from foo import f\n")
+        assert result["new_path"] == filename
+        assert filename in result["changed_files"]
+        assert (temp_project / filename).exists()
+        assert (temp_project / "main.py").read_text().startswith(f"from {module} import f\n")

@@ -68,7 +68,7 @@ dest_file: src/users/models.py
 
 ### `move_module`
 
-Move a module or package to another folder. Automatically updates all imports.
+Move a module or package to another folder and update imports Rope can resolve. An existing destination file or package is not overwritten.
 
 ```
 project_path: /path/to/your/project
@@ -78,7 +78,7 @@ dest_folder: src/lib
 
 ### `convert_module_to_init` (recommended)
 
-Convert a module file into a package by moving it to `__init__.py`. No import changes needed!
+Convert a module file into a package by moving it to `__init__.py`. Imports of the module stay unchanged. Relative imports inside the converted file are adjusted, while the file's encoding and line endings are preserved.
 
 This is the **recommended** way to convert a module to a package. After conversion, you can use `move_module` to move related files (like `foo_mixins.py`) into the new package.
 
@@ -107,7 +107,7 @@ Move a module to a folder and optionally rename it. Perfect for moving related f
 
 **Auto-detection:** If the module name starts with the destination folder name + underscore, it strips that prefix automatically.
 
-**Rope bug workaround:** This tool includes a workaround for a Rope bug that crashes when a file has imports from BOTH the destination package AND the module being moved. Such files are temporarily hidden during the move, then their imports are fixed manually.
+The tool refuses to overwrite an existing destination. If the rename fails after the move, it rolls back the move and its import edits.
 
 ```
 project_path: /path/to/your/project
@@ -157,7 +157,7 @@ Import: `from app.views.service_contractor.service_contractor import MyClass`
 
 ### `rename_symbol`
 
-Rename a symbol across the entire project.
+Rename a class or function and update references Rope can resolve. The tool refuses ambiguous definitions and names already bound in the definition's scope.
 
 ```
 project_path: /path/to/your/project
@@ -182,7 +182,7 @@ new_name: extracted_helper
 
 ### `inline_variable`
 
-Inline a variable at all usage sites.
+Inline a variable assigned once by a simple assignment on its own line. Only inline expressions that are safe to evaluate at each usage site: inlining can change when and how often an expression runs.
 
 ```
 project_path: /path/to/your/project
@@ -214,20 +214,14 @@ uv run python -m rope_mcp_server.server
 
 ## How it works
 
-This server wraps the [Rope](https://github.com/python-rope/rope) refactoring library and exposes its capabilities via the [Model Context Protocol](https://modelcontextprotocol.io/). When Claude (or any MCP-compatible agent) needs to refactor Python code, it can use these tools to perform safe, AST-aware transformations that preserve code correctness.
-
-Key implementation details:
-
-- **Project caching** - Rope projects are cached to avoid re-parsing on every operation
-- **AST-based offset calculation** - Symbol locations are computed via Python's AST module for accuracy
-- **Automatic import handling** - Rope handles all import updates when moving/renaming symbols
+This server exposes the [Rope](https://github.com/python-rope/rope) refactoring library through the [Model Context Protocol](https://modelcontextprotocol.io/). Refactorings edit the working tree without staging changes. The server caches projects in memory and does not use `.ropeproject` config or history.
 
 ## Limitations
 
-- Only supports Python code (Rope limitation)
-- Moving methods between classes requires the target class to exist
-- Large projects may have slower initial indexing
-- **Rope bug workaround**: Files with imports from both the destination package and the module being moved are handled specially (hidden during move, then imports fixed manually) - see `move_and_rename_module`
+- Only Python code is supported. `move_symbol` moves top-level classes and functions, not methods between classes.
+- Project-wide scans skip symlinks. Dynamic imports, string references, and references Rope cannot resolve may need manual updates. Review the diff and run your project's tests after refactoring.
+- Symbol columns and offsets count characters in Rope's decoded source, not bytes. The `list_symbols` response retains the legacy field name `byte_offset`.
+- Large projects may have slower initial indexing.
 
 ## License
 

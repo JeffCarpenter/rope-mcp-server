@@ -1,8 +1,11 @@
 """AST-based offset calculation for finding symbols in Python files."""
 
 import ast
+import io
+import tokenize
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import List, Literal
+from typing import Literal
 
 
 @dataclass
@@ -13,55 +16,34 @@ class SymbolInfo:
     type: Literal["class", "function", "variable"]
     line: int
     col_offset: int
-    byte_offset: int
+    byte_offset: int  # Legacy JSON field name; Rope uses character offsets.
 
 
-def _line_col_to_offset(content: str, line: int, col: int) -> int:
-    """Convert 1-based line and 0-based column to byte offset.
-
-    Args:
-        content: File content
-        line: 1-based line number
-        col: 0-based column offset
-
-    Returns:
-        Byte offset into the content
-    """
-    lines = content.split("\n")
-    offset = sum(len(line) + 1 for line in lines[: line - 1])
-    return offset + col
+_Definition = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _line_starts(content: str) -> List[int]:
-    """Return the character offset at which each line starts."""
+def _line_starts(lines: list[str]) -> list[int]:
     starts = [0]
-    for line in content.split("\n")[:-1]:
+    for line in lines[:-1]:
         starts.append(starts[-1] + len(line) + 1)
     return starts
 
 
-_DefNode = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-
-
-def _def_name_col(lines: List[str], node: _DefNode) -> int:
-    """Return the 0-based column of a class/def name on its definition line.
-
-    The search starts after the 'class'/'def'/'async def' keyword so that short
-    names (e.g. ``f`` or ``s``) are not matched inside the keyword itself.
-    """
-    if isinstance(node, ast.ClassDef):
-        keyword = "class"
-    elif isinstance(node, ast.AsyncFunctionDef):
-        keyword = "async def"
-    else:
-        keyword = "def"
-    line_content = lines[node.lineno - 1]
-    keyword_col = line_content.find(keyword.split()[0], node.col_offset)
-    search_from = (keyword_col if keyword_col != -1 else node.col_offset) + len(keyword)
-    name_col = line_content.find(node.name, search_from)
-    if name_col == -1:
-        name_col = node.col_offset + len(keyword) + 1
-    return name_col
+def _definition_positions(
+    content: str, lines: list[str]
+) -> dict[tuple[int, int], tuple[int, int]]:
+    """Map each definition's AST location to its name token's position."""
+    tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+    positions = {}
+    for token in tokens:
+        if token.type != tokenize.NAME or token.string not in {"async", "class", "def"}:
+            continue
+        line, col = token.start
+        if token.string == "async" and next(tokens).string != "def":
+            continue
+        ast_col = len(lines[line - 1][:col].encode("utf-8"))
+        positions[line, ast_col] = next(tokens).start
+    return positions
 
 
 def find_symbol_offset(
@@ -70,130 +52,100 @@ def find_symbol_offset(
     symbol_type: Literal["class", "function", "any"] = "any",
     top_level_only: bool = False,
 ) -> int:
-    """Find the byte offset of a symbol in Python source code.
+    """Return the character offset of the name token in a definition.
 
-    The offset points to the start of the symbol name (not the 'def'/'class' keyword).
-    A top-level definition is preferred. A nested definition (e.g. a method) is
-    only used when it is the unique match.
-
-    Args:
-        content: Python source code
-        symbol_name: Name of the symbol to find
-        symbol_type: Type filter - "class", "function", or "any"
-        top_level_only: Only consider module-level definitions
-
-    Returns:
-        Byte offset pointing to the symbol name
-
-    Raises:
-        ValueError: If symbol not found or the name is ambiguous
+    Prefer a unique top-level definition over nested definitions. Raise
+    ValueError if there is no eligible definition or the match is ambiguous.
     """
     tree = ast.parse(content)
-    lines = content.split("\n")
-    starts = _line_starts(content)
+    wanted = {
+        "any": (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+        "class": (ast.ClassDef,),
+        "function": (ast.FunctionDef, ast.AsyncFunctionDef),
+    }.get(symbol_type, ())
 
-    wanted: tuple[type, ...] = ()
-    if symbol_type in ("class", "any"):
-        wanted += (ast.ClassDef,)
-    if symbol_type in ("function", "any"):
-        wanted += (ast.FunctionDef, ast.AsyncFunctionDef)
-
-    def offset_of(node: _DefNode) -> int:
-        return starts[node.lineno - 1] + _def_name_col(lines, node)
-
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, wanted) and node.name == symbol_name:
-            return offset_of(node)
-
-    if not top_level_only:
-        nested = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, wanted) and node.name == symbol_name
+    def matching(nodes: Iterable[ast.AST]) -> list[_Definition]:
+        return [
+            node for node in nodes
+            if isinstance(node, _Definition)
+            and isinstance(node, wanted)
+            and node.name == symbol_name
         ]
-        if len(nested) == 1:
-            return offset_of(nested[0])
-        if len(nested) > 1:
-            locations = ", ".join(f"line {n.lineno}" for n in nested)
-            raise ValueError(
-                f"Symbol '{symbol_name}' is ambiguous: defined at {locations}"
-            )
 
-    raise ValueError(f"Symbol '{symbol_name}' of type '{symbol_type}' not found")
+    matches = matching(tree.body)
+    if not matches and not top_level_only:
+        matches = matching(ast.walk(tree))
+    if not matches:
+        raise ValueError(f"Symbol '{symbol_name}' of type '{symbol_type}' not found")
+    if len(matches) > 1:
+        locations = ", ".join(f"line {node.lineno}" for node in matches)
+        raise ValueError(f"Symbol '{symbol_name}' is ambiguous: defined at {locations}")
+
+    node = matches[0]
+    lines = content.split("\n")
+    line, col = _definition_positions(content, lines)[node.lineno, node.col_offset]
+    return _line_starts(lines)[line - 1] + col
 
 
-def list_top_level_symbols(content: str) -> List[SymbolInfo]:
-    """List all top-level symbols in Python source code.
-
-    Returns classes, functions, and module-level variable assignments.
-
-    Args:
-        content: Python source code
-
-    Returns:
-        List of SymbolInfo objects
-    """
+def list_top_level_symbols(content: str) -> list[SymbolInfo]:
+    """List classes, functions, and simple module-level assignments."""
     tree = ast.parse(content)
     lines = content.split("\n")
-    starts = _line_starts(content)
+    starts = _line_starts(lines)
+    definitions = _definition_positions(content, lines)
     symbols = []
 
-    def char_col(lineno: int, utf8_col: int) -> int:
-        # ast col_offset values are UTF-8 byte offsets; convert to characters.
-        return len(lines[lineno - 1].encode("utf-8")[:utf8_col].decode("utf-8"))
-
     def add_variable(target: ast.Name) -> None:
-        col = char_col(target.lineno, target.col_offset)
-        symbols.append(
-            SymbolInfo(
-                name=target.id,
-                type="variable",
-                line=target.lineno,
-                col_offset=col,
-                byte_offset=starts[target.lineno - 1] + col,
-            )
-        )
+        line = target.lineno
+        # AST columns are measured in UTF-8 bytes; Rope uses characters.
+        col = len(lines[line - 1].encode("utf-8")[:target.col_offset].decode("utf-8"))
+        symbols.append(SymbolInfo(target.id, "variable", line, col, starts[line - 1] + col))
 
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            name_col = _def_name_col(lines, node)
-            symbols.append(
-                SymbolInfo(
-                    name=node.name,
-                    type="class" if isinstance(node, ast.ClassDef) else "function",
-                    line=node.lineno,
-                    col_offset=name_col,
-                    byte_offset=starts[node.lineno - 1] + name_col,
-                )
-            )
-
+    for node in tree.body:
+        if isinstance(node, _Definition):
+            line, col = definitions[node.lineno, node.col_offset]
+            kind = "class" if isinstance(node, ast.ClassDef) else "function"
+            symbols.append(SymbolInfo(node.name, kind, line, col, starts[line - 1] + col))
         elif isinstance(node, ast.Assign):
-            # Module-level variable assignments
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     add_variable(target)
-
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            # Annotated assignments like: foo: int = 5
             add_variable(node.target)
 
     return symbols
 
 
+def find_assignment_offset(content: str, name: str, line: int) -> int:
+    """Select a simple assignment that Rope can remove without deleting other code."""
+    lines = content.split("\n")
+    if not 1 <= line <= len(lines):
+        raise ValueError(f"Line {line} is out of range")
+
+    for node in ast.walk(ast.parse(content)):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            target = node.target
+        else:
+            continue
+        if node.lineno != line:
+            continue
+        if not isinstance(target, ast.Name) or target.id != name:
+            continue
+        prefix = lines[line - 1].encode("utf-8")[:node.col_offset].decode("utf-8")
+        assert node.end_lineno is not None and node.end_col_offset is not None
+        suffix = lines[node.end_lineno - 1].encode("utf-8")[node.end_col_offset:].decode("utf-8")
+        suffix = suffix.partition("#")[0].strip()
+        if prefix.strip() or suffix:
+            raise ValueError("The assignment must be on its own logical line")
+        col = len(lines[target.lineno - 1].encode("utf-8")[:target.col_offset].decode("utf-8"))
+        return _line_starts(lines)[target.lineno - 1] + col
+    raise ValueError(f"No simple assignment to '{name}' found on line {line}")
+
+
 def line_col_to_offset(content: str, line: int, col: int) -> int:
-    """Public wrapper for line/column to offset conversion.
-
-    Args:
-        content: File content
-        line: 1-based line number
-        col: 0-based column offset
-
-    Returns:
-        Byte offset into the content
-
-    Raises:
-        ValueError: If the line or column is outside the content
-    """
+    """Convert a 1-based line and a 0-based column to a character offset."""
     lines = content.split("\n")
     if line < 1 or line > len(lines):
         raise ValueError(f"Line {line} is out of range (1-{len(lines)})")
@@ -201,4 +153,4 @@ def line_col_to_offset(content: str, line: int, col: int) -> int:
         raise ValueError(
             f"Column {col} is out of range for line {line} (0-{len(lines[line - 1])})"
         )
-    return _line_col_to_offset(content, line, col)
+    return _line_starts(lines)[line - 1] + col

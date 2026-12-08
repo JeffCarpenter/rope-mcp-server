@@ -127,10 +127,10 @@ _REFACTORING_CASES = [
     pytest.param(
         "move_and_rename_module",
         {"module_path": "stats_summary.py", "dest_folder": "stats"},
-        {"stats_client.py": "from stats.summary import summary"},
-        {},
+        {"stats_client.py": "import stats\nimport stats.summary\n"},
+        {"stats_client.py": "stats_summary"},
         ("stats_summary.py",),
-        'import stats_client; assert stats_client.run() == "ready"',
+        'import stats_client; assert stats_client.run() == "stats:ready"',
         id="move_and_rename_module",
     ),
     pytest.param(

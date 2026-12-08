@@ -1,5 +1,6 @@
-from stats_summary import summary
+import stats
+import stats_summary
 
 
 def run():
-    return summary()
+    return stats.STATUS_PREFIX + stats_summary.summary()

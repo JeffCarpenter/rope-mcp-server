@@ -3,28 +3,31 @@
 import atexit
 import os
 from pathlib import Path
-from typing import Dict, List
 
+from rope.base.fscommands import FileSystemCommands
 from rope.base.prefs import ImportPrefs
 from rope.base.project import Project
-from rope.base.resources import Resource
+from rope.base.resources import File, Resource
 
-_project_cache: Dict[str, Project] = {}
+_project_cache: dict[str, Project] = {}
 
 
-def get_project(path: str, ropefolder: str | None = ".ropeproject") -> Project:
-    """Get or create a cached Rope Project instance.
+class _WorkingTreeProject(Project):
+    def is_ignored(self, resource):
+        # Do not follow linked files or directories during project-wide scans.
+        return resource.pathlib.is_symlink() or super().is_ignored(resource)
 
-    Args:
-        path: Root directory of the Python project
-        ropefolder: Name of rope folder, or None to disable persistence
 
-    Returns:
-        Rope Project instance
-    """
-    resolved_path = str(Path(path).resolve())
+def get_project(path: str) -> Project:
+    """Get a cached Rope project without executable config or VCS side effects."""
+    root = Path(path).resolve()
+    if not root.is_dir():
+        raise ValueError(f"Project root '{path}' is not an existing directory")
+    resolved_path = str(root)
     if resolved_path not in _project_cache:
-        project = Project(resolved_path, ropefolder=ropefolder)
+        project = _WorkingTreeProject(
+            resolved_path, ropefolder=None, fscommands=FileSystemCommands()
+        )
         # Use 'from module import symbol' style instead of 'import module'
         project.prefs.imports = ImportPrefs(preferred_import_style="from-global")
         _project_cache[resolved_path] = project
@@ -63,11 +66,11 @@ def close_all_projects() -> None:
     _project_cache.clear()
 
 
-# Flush Rope's history and object database when the server process exits.
+# Release cached Rope projects when the server process exits.
 atexit.register(close_all_projects)
 
 
-def get_changed_files(changes) -> List[str]:
+def get_changed_files(changes) -> list[str]:
     """Extract list of changed file paths from Rope ChangeSet.
 
     Args:
@@ -128,23 +131,9 @@ def get_resource(project: Project, file_path: str) -> Resource:
     return project.get_resource(_rope_name(project, file_path))
 
 
-def create_file_if_not_exists(project: Project, file_path: str) -> Resource:
-    """Create a file if it doesn't exist and return its Resource.
-
-    Args:
-        project: Rope Project instance
-        file_path: Path relative to project root, or absolute inside it
-
-    Returns:
-        Rope Resource object
-
-    Raises:
-        ValueError: If the path lies outside the project
-    """
-    name = _rope_name(project, file_path)
-    try:
-        return project.get_resource(name)
-    except Exception:
-        # Create the file
-        project.root.create_file(name)
-        return project.get_resource(name)
+def get_file_resource(project: Project, file_path: str) -> File:
+    """Get an existing file resource, rejecting directories."""
+    resource = get_resource(project, file_path)
+    if not isinstance(resource, File):
+        raise IsADirectoryError(f"'{file_path}' is not a file")
+    return resource
