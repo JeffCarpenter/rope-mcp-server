@@ -193,7 +193,7 @@ line: 42
 
 ### `close_rope_project`
 
-Close a Rope project to free memory. Call when done with refactoring.
+Close a cached Rope project to free memory. The server asks Rope to check for external changes before reusing a project, so ordinary edits do not require closing it. If refactoring results appear stale, call this tool to clear the cache; the next refactoring opens a fresh project.
 
 ```
 project_path: /path/to/your/project

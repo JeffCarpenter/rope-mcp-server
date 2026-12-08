@@ -48,6 +48,12 @@ compose the same underlying operations.
 | =list_symbols=              | List top-level classes, functions, and variable assignments in a file.                            | Uses Python's AST; does not provide semantic references or navigation.                                                                    |
 | =close_rope_project=        | Close a cached Rope project and release resources.                                                | Lifecycle management, not a refactoring.                                                                                                  |
 
+The server calls =Project.validate()= before it reuses a cached project.
+Ordinary external edits do not require reopening, but Rope can miss an
+edit to a cached file if both its size and modification time are unchanged.
+If results appear stale, call =close_rope_project=. The next refactoring
+opens a fresh project.
+
 * Partial coverage
 :PROPERTIES:
 :CUSTOM_ID: partial-coverage
