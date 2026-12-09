@@ -1,32 +1,39 @@
 #+title: Past refactoring problems and current safeguards
 
-* What went wrong
+* What the server handles
 
-- *Import rewrites and stale analysis.* When moving a module into a
-  package, Rope could replace an existing import of the package itself
-  with an import of the moved submodule. The server preserves that
-  package import when Rope has already added the submodule import. It
-  also revalidates cached projects before reuse so Rope can see edits
-  made outside the server.
-- *Collisions and partial changes.* The server checks for destination
-  file and symbol binding conflicts before applying changes. If a later
-  step fails during a move-and-rename or a module-to-package conversion,
-  the server rolls back the earlier move and its import rewrites.
-- *Filesystem boundaries and side effects.* The server validates paths
-  rather than relying on Rope to confine them to the project. It skips
-  symlinks during project-wide scans, does not load =.ropeproject=
-  configuration or save persistent Rope history, and edits the working
-  tree without staging changes in Git.
-- *Wrong symbol selection.* The server's own lookup could match =f=
-  inside =def= or =x= inside =max_x= before it called Rope. It now selects
-  the definition's name token and matches assignment names exactly.
+When moving a module into a package, Rope could replace the package
+import with a submodule import. If Rope has already added the submodule
+import, the server leaves the package import alone.
+
+Before reusing a cached project, the server asks Rope to check for
+external edits. If results appear stale, call =close_rope_project= (see
+the [[file:../README.md][README]]) so the next refactoring opens a fresh
+project. The [[file:../tests/test_mcp_smoke.py][MCP smoke test]]
+=test_rename_symbol_refreshes_cached_project= verifies that a rename
+updates references in both an edited file and a newly added file
+without reopening the project.
+
+The server checks the destination for file and symbol binding
+conflicts before applying changes. If a move-and-rename or
+module-to-package conversion fails after the move, the server undoes
+the move and its import rewrites.
+
+The server rejects paths that resolve outside the project and skips
+symlinks in project-wide scans. It ignores =.ropeproject= configuration
+and does not save Rope history to disk. Refactorings edit the working
+tree without staging changes in Git.
+
+The old lookup could match the =f= in =def= or the =x= in =max_x=. The
+server now finds the definition's name token and matches assignment
+names exactly before it calls Rope.
 
 * What still needs review
 
-Dynamic imports, string references, and references Rope cannot resolve
-can still need manual updates. After a move or rename, review the diff,
-search beyond the reported =changed_files= for old names or import
-paths, and run the project's tests.
+After a move or rename, review the diff. Search the whole project for
+old names and import paths, even in files =changed_files= doesn't list.
+Fix any references Rope missed, such as dynamic imports or names in
+strings. Then run the project's tests.
 
-See =750e467=, =6f09b3a=, and =1cf7d07= for the fixes and
+The fixes are in =750e467=, =6f09b3a=, and =1cf7d07=. See
 [[file:../tests/test_refactoring.py][the regression tests]] for examples.
