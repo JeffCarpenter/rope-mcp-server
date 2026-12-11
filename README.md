@@ -201,6 +201,10 @@ project_path: /path/to/your/project
 
 ## Development
 
+`uv sync` uses the local Rope fork in `../rope` as an editable dependency.
+Keep that checkout alongside this repository. Published wheels still declare
+`rope>=1.14.0` without the local override.
+
 ```bash
 # Install dependencies
 uv sync

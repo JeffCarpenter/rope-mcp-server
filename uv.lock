@@ -1357,15 +1357,29 @@ wheels = [
 
 [[package]]
 name = "rope"
-version = "1.14.0"
-source = { registry = "https://pypi.org/simple" }
+version = "1.16.0"
+source = { editable = "../rope" }
 dependencies = [
     { name = "pytoolconfig", extra = ["global"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/74/3a/85e60d154f26ecdc1d47a63ac58bd9f32a5a9f3f771f6672197f02a00ade/rope-1.14.0.tar.gz", hash = "sha256:8803e3b667315044f6270b0c69a10c0679f9f322ed8efe6245a93ceb7658da69", size = 296801, upload-time = "2025-07-12T17:46:07.786Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/35/130469d1901da2b3a5a377539b4ffcd8a5c983f1c9e3ba5ffdd8d71ae314/rope-1.14.0-py3-none-any.whl", hash = "sha256:00a7ea8c0c376fc0b053b2f2f8ef3bfb8b50fecf1ebf3eb80e4f8bd7f1941918", size = 207143, upload-time = "2025-07-12T17:46:05.928Z" },
+
+[package.metadata]
+requires-dist = [
+    { name = "build", marker = "extra == 'dev'", specifier = ">=0.7.0" },
+    { name = "pip-tools", marker = "extra == 'release'", specifier = ">=6.12.1" },
+    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=2.20.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0.1" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.1.0" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.1.0" },
+    { name = "pytoolconfig", extras = ["doc"], marker = "extra == 'doc'" },
+    { name = "pytoolconfig", extras = ["global"], specifier = ">=1.2.2" },
+    { name = "sphinx", marker = "extra == 'doc'", specifier = ">=4.5.0" },
+    { name = "sphinx-autodoc-typehints", marker = "extra == 'doc'", specifier = ">=1.18.1" },
+    { name = "sphinx-rtd-theme", marker = "extra == 'doc'", specifier = ">=1.0.0" },
+    { name = "toml", marker = "extra == 'release'", specifier = ">=0.10.2" },
+    { name = "twine", marker = "extra == 'release'", specifier = ">=4.0.2" },
 ]
+provides-extras = ["doc", "dev", "release"]
 
 [[package]]
 name = "rope-mcp-server"
@@ -1386,7 +1400,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastmcp", specifier = ">=2.14.3" },
-    { name = "rope", specifier = ">=1.14.0" },
+    { name = "rope", editable = "../rope" },
 ]
 
 [package.metadata.requires-dev]

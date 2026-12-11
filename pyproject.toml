@@ -33,6 +33,9 @@ Repository = "https://github.com/krystofbe/rope-mcp-server"
 [tool.hatch.build.targets.wheel]
 packages = ["src/rope_mcp_server"]
 
+[tool.uv.sources]
+rope = { path = "../rope", editable = true }
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
