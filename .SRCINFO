@@ -9,7 +9,6 @@ pkgbase = python-rope-mcp-server
 	checkdepends = python-pytest-asyncio>=1.3.0
 	makedepends = git
 	makedepends = python-build
-	makedepends = python-uv
 	makedepends = python-hatchling
 	makedepends = python-hatch-vcs
 	makedepends = python-installer
