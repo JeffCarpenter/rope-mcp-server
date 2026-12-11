@@ -1383,7 +1383,6 @@ provides-extras = ["doc", "dev", "release"]
 
 [[package]]
 name = "rope-mcp-server"
-version = "0.1.2"
 source = { editable = "." }
 dependencies = [
     { name = "fastmcp" },

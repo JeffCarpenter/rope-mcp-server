@@ -10,6 +10,7 @@ pkgbase = python-rope-mcp-server
 	makedepends = git
 	makedepends = python-build
 	makedepends = python-hatchling
+	makedepends = python-hatch-vcs
 	makedepends = python-installer
 	depends = python>=3.12
 	depends = python-fastmcp>=2.14.3

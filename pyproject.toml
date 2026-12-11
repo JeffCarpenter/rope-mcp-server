@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "rope-mcp-server"
-version = "0.1.2"
+dynamic = ["version"]
 description = "MCP server for Python refactoring via Rope library"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,8 +30,14 @@ rope-mcp-server = "rope_mcp_server.server:main"
 Homepage = "https://github.com/krystofbe/rope-mcp-server"
 Repository = "https://github.com/krystofbe/rope-mcp-server"
 
+[tool.hatch.version]
+source = "vcs"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/rope_mcp_server"]
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [tool.uv.sources]
 rope = { path = "../rope", editable = true }

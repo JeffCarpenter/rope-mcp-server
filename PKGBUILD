@@ -1,14 +1,14 @@
 # Maintainer: Jeff C <pub at jeffc dot ca>
 
 pkgname=python-rope-mcp-server
-pkgver=0.1.2.r11.g7f22f75
+pkgver=0.1.2.r19.g5590373
 pkgrel=1
 pkgdesc='MCP server for Python refactoring with Rope'
 arch=('any')
 url='https://github.com/JeffCarpenter/rope-mcp-server'
 license=('MIT')
 depends=('python>=3.12' 'python-fastmcp>=2.14.3' 'python-rope>=1.14.0')
-makedepends=('git' 'python-build' 'python-hatchling' 'python-installer')
+makedepends=('git' 'python-build' 'python-uv' 'python-hatchling' 'python-hatch-vcs' 'python-installer')
 checkdepends=('python-pytest>=1:9.0.2' 'python-pytest-asyncio>=1.3.0')
 options=('!debug')
 
