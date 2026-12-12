@@ -3,7 +3,7 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 
 pkgname=python-rope-mcp-server
-pkgver=0.1.2.r22.g767c52b
+pkgver=0.1.2.r23.g2f781d5
 pkgrel=1
 pkgdesc='MCP server for Python refactoring with Rope'
 arch=('any')
