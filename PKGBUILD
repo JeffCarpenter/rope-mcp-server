@@ -58,7 +58,16 @@ check() {
 }
 
 package() {
+  local site_packages
+  site_packages=$(python -c "import site; print(site.getsitepackages()[0])") || return
   python -m installer --destdir="$pkgdir" "$srcdir"/dist/*.whl
+
+  # Reject metadata-only wheels even when check() is skipped.
+  if [[ ! -f "$pkgdir$site_packages/rope_mcp_server/server.py" ]]; then
+    printf '%s\n' 'error: wheel did not install rope_mcp_server/server.py' >&2
+    return 1
+  fi
+
   install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$srcdir/project/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

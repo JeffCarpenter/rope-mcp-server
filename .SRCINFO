@@ -1,6 +1,6 @@
 pkgbase = python-rope-mcp-server
 	pkgdesc = MCP server for Python refactoring with Rope
-	pkgver = 0.1.2.r22.g767c52b
+	pkgver = 0.1.2.r23.g2f781d5
 	pkgrel = 1
 	url = https://github.com/JeffCarpenter/rope-mcp-server
 	arch = any
